@@ -233,7 +233,7 @@ export default function DashboardPage() {
               <div className="mt-2 text-[11px] text-slate-400 pt-2 border-t border-slate-800/60">
                 {metrics?.live_actions !== undefined || metrics?.simulated_actions !== undefined ? (
                   <span>
-                    Actions: {metrics?.live_actions ?? 0} live, {metrics?.simulated_actions ?? 0} simulated
+                    Actions: {metrics?.live_actions ?? 0} live, {metrics?.dispatched_actions ?? 0} dispatched, {metrics?.simulated_actions ?? 0} simulated
                     {metrics?.blocked_actions ? `, ${metrics.blocked_actions} blocked` : ""}
                     {metrics?.failed_actions ? `, ${metrics.failed_actions} failed` : ""}
                   </span>

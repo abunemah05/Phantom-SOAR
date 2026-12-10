@@ -180,12 +180,28 @@ TARGET_ENTITY_KEYS: Dict[str, str] = {
 }
 
 CONTAINMENT_CONNECTORS = {"edr", "firewall", "iam"}
+REVERSAL_ACTIONS = {"unblock_ip", "unisolate_endpoint"}
+
+
+def is_containment_action(action: str, connector: Optional[str]) -> bool:
+    return connector in CONTAINMENT_CONNECTORS and action not in REVERSAL_ACTIONS
+
+
+def is_confirmed_containment(record: ContainmentAction) -> bool:
+    return is_containment_action(record.action_type, record.connector) and is_live_success(
+        record.status, record.execution_mode
+    )
+
+
+def was_submitted(status: str, execution_mode: Optional[str]) -> bool:
+    return status == "Dispatched" or is_live_success(status, execution_mode)
+
 # Only a LIVE Success means a command really reached the target system. A "Simulated"
 # result is a rehearsal: it never counts as done, as containment, or as a reason to skip
 # the action when the run is repeated after the connector has been configured.
 LIVE_STATUSES = {"Success"}
 EXECUTED_STATUSES = LIVE_STATUSES  # "really executed": Simulated is deliberately NOT included
-RAN_STATUSES = {"Success", "Simulated"}  # the action ran, live or as a rehearsal (for display only)
+RAN_STATUSES = {"Success", "Dispatched", "Simulated"}  # response outcomes, including unverified delivery
 
 
 def is_live_success(status: Optional[str], execution_mode: Optional[str] = None) -> bool:
@@ -194,7 +210,7 @@ def is_live_success(status: Optional[str], execution_mode: Optional[str] = None)
 
 
 _LOG_SOURCE = {"edr": "EDR", "firewall": "FIREWALL", "iam": "IAM", "itsm": "ITSM"}
-_LOG_LEVEL = {"Success": "ACTION", "Simulated": "INFO", "Skipped": "WARNING", "Failed": "ERROR"}
+_LOG_LEVEL = {"Success": "ACTION", "Dispatched": "ACTION", "Simulated": "INFO", "Skipped": "WARNING", "Failed": "ERROR"}
 _JIRA_PRIORITY = {"Critical": "Highest", "High": "High", "Medium": "Medium", "Low": "Low"}
 _JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool}
 

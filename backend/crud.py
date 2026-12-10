@@ -317,7 +317,10 @@ def get_dashboard_metrics(db: Session) -> Dict[str, Any]:
         .group_by(ContainmentAction.execution_mode)
         .all()
     )
-    live_actions = int(mode_counts.get("live", 0))
+    dispatched_actions = db.query(func.count(ContainmentAction.action_id)).filter(
+        ContainmentAction.status == "Dispatched", ContainmentAction.execution_mode == "live",
+    ).scalar() or 0
+    live_actions = int(mode_counts.get("live", 0)) - dispatched_actions
     simulated_actions = int(mode_counts.get("simulated", 0))
     human_names = db.query(User.username).filter(User.is_service_account.is_(False))
     automated_actions = (
@@ -349,6 +352,7 @@ def get_dashboard_metrics(db: Session) -> Dict[str, Any]:
         "review_gates_count": review_gates_count,
         "automated_actions": int(automated_actions),
         "live_actions": live_actions,
+        "dispatched_actions": dispatched_actions,
         "simulated_actions": simulated_actions,
         "blocked_actions": int(mode_counts.get("blocked", 0)),
         "failed_actions": int(mode_counts.get("failed", 0)),

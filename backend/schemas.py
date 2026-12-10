@@ -180,6 +180,7 @@ class AlertDecisionRequest(BaseModel):
     decision: str  # "take_action" | "keep_and_monitor" | "dismiss"
     notes: Optional[str] = None
     analyst_username: Optional[str] = None
+    expected_simulation_mode: bool = True
 
 
 # --- IoC Artifact Schemas ---

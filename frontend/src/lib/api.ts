@@ -431,8 +431,8 @@ export const api = {
 
   getAlertDetail: (alertId: number): Promise<AlertDetail> => fetchJson(`${API_BASE}/alerts/${alertId}`),
 
-  approveAlert: (alertId: number): Promise<JsonObject> =>
-    fetchJson(`${API_BASE}/alerts/${alertId}/approve`, { method: 'POST' }),
+  approveAlert: (alertId: number, expectedSimulationMode: boolean): Promise<JsonObject> =>
+    fetchJson(`${API_BASE}/alerts/${alertId}/approve?expected_simulation_mode=${expectedSimulationMode}`, { method: 'POST' }),
 
   dismissAlert: (alertId: number): Promise<JsonObject> =>
     fetchJson(`${API_BASE}/alerts/${alertId}/dismiss`, { method: 'POST' }),
@@ -440,11 +440,12 @@ export const api = {
   submitAlertDecision: (
     alertId: number,
     decision: 'take_action' | 'keep_and_monitor' | 'dismiss',
-    notes?: string
+    notes?: string,
+    expectedSimulationMode?: boolean
   ): Promise<JsonObject> =>
     fetchJson(`${API_BASE}/alerts/${alertId}/decision`, {
       method: 'POST',
-      body: jsonBody({ decision, notes }),
+      body: jsonBody({ decision, notes, expected_simulation_mode: expectedSimulationMode }),
     }),
 
   /** Re-run TIP enrichment for the alert's IOCs in the background. */
@@ -454,8 +455,10 @@ export const api = {
   getAlertVulnerabilities: (alertId: number): Promise<VulnerabilityIntel> =>
     fetchJson(`${API_BASE}/alerts/${alertId}/vulnerabilities`),
 
-  executeNvdHotl: (alertId: number): Promise<JsonObject> =>
-    fetchJson(`${API_BASE}/alerts/${alertId}/vulnerabilities/execute-hotl`, { method: 'POST' }),
+  executeNvdHotl: (alertId: number, expectedSimulationMode: boolean): Promise<JsonObject> =>
+    fetchJson(`${API_BASE}/alerts/${alertId}/vulnerabilities/execute-hotl?expected_simulation_mode=${expectedSimulationMode}`, {
+      method: 'POST',
+    }),
 
   downloadAlertReport: (alertId: number): Promise<void> =>
     downloadAuthenticated(`${API_BASE}/alerts/${alertId}/report`, `phantom_soar_incident_${alertId}.pdf`),
@@ -482,7 +485,7 @@ export const api = {
   /** action_indexes omitted = approve every action. 409 when the proposal was already decided. */
   approveProposal: (
     proposalId: number,
-    data: { notes?: string; action_indexes?: number[] }
+    data: { notes?: string; action_indexes?: number[]; expected_simulation_mode: boolean }
   ): Promise<ProposalApprovalResult> =>
     fetchJson(`${API_BASE}/agent/proposals/${proposalId}/approve`, { method: 'POST', body: jsonBody(data) }),
 

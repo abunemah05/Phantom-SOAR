@@ -3,7 +3,7 @@
 import React, { useMemo, useState } from "react";
 import { Bot, CheckCircle2, FlaskConical, Loader2, XCircle } from "lucide-react";
 import { api } from "@/lib/api";
-import { describeError } from "@/lib/errors";
+import { ApiError, describeError } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
 import { confidenceText, policyText } from "@/lib/status";
 import { AgentProposal, ExecutionResult } from "@/lib/types";
@@ -32,9 +32,13 @@ function ResultCell({ result }: { result: ExecutionResult | undefined }) {
 function resultSummary(results: ExecutionResult[] | undefined): string {
   const list = (results || []).filter((r) => typeof r.skipped !== "string");
   if (list.length === 0) return "";
-  const count = (mode: string) => list.filter((r) => (r.execution_mode || "").toLowerCase() === mode).length;
+  const dispatched = list.filter((r) => r.status === "Dispatched").length;
+  const count = (mode: string) => list.filter((r) =>
+    r.status !== "Dispatched" && (r.execution_mode || "").toLowerCase() === mode
+  ).length;
   const parts = [
     ["live", count("live")],
+    ["dispatched, endpoint unconfirmed", dispatched],
     ["simulated", count("simulated")],
     ["blocked", count("blocked")],
     ["failed", count("failed")],
@@ -62,7 +66,7 @@ export default function ProposalPanel({
 }) {
   const confirm = useConfirm();
   const toast = useToast();
-  const { status: runtime } = useRuntimeStatus();
+  const { status: runtime, refresh: refreshRuntime } = useRuntimeStatus();
   const pending = proposal.status === "pending_approval";
 
   const selectable = useMemo(
@@ -77,10 +81,10 @@ export default function ProposalPanel({
   const chosen = proposal.proposed_actions
     .map((a, i) => ({ a, i }))
     .filter(({ i }) => selected[i] && selectable[i]);
-  const simulation = runtime?.simulation_mode === true;
+  const simulation = runtime?.simulation_mode;
 
   const approve = async () => {
-    if (chosen.length === 0) return;
+    if (chosen.length === 0 || typeof simulation !== "boolean") return;
     const ok = await confirm({
       title: `Approve ${chosen.length} action${chosen.length === 1 ? "" : "s"} from proposal #${proposal.proposal_id}?`,
       message: simulation
@@ -100,6 +104,7 @@ export default function ProposalPanel({
     try {
       const allSelected = chosen.length === proposal.proposed_actions.length;
       const res = await api.approveProposal(proposal.proposal_id, {
+        expected_simulation_mode: simulation,
         ...(notes.trim() ? { notes: notes.trim() } : {}),
         ...(allSelected ? {} : { action_indexes: chosen.map(({ i }) => i) }),
       });
@@ -108,6 +113,7 @@ export default function ProposalPanel({
       toast.success(`Proposal #${proposal.proposal_id} approved${summary ? `: ${summary}` : "."}`);
       setNotes("");
     } catch (err) {
+      if (err instanceof ApiError && err.code === "execution_mode_changed") await refreshRuntime();
       setError(describeError(err, "Approval failed."));
     } finally {
       setBusy(null);
@@ -260,7 +266,7 @@ export default function ProposalPanel({
             <button
               type="button"
               onClick={approve}
-              disabled={busy !== null || chosen.length === 0}
+              disabled={busy !== null || chosen.length === 0 || typeof simulation !== "boolean"}
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
               {busy === "approve" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}

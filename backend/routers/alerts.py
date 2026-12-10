@@ -1,5 +1,6 @@
 import logging
 import os
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -32,7 +33,7 @@ from backend.dependencies import (
 from backend.engine import runner
 from backend.engine.actions import (
     ACTION_CATALOG,
-    EXECUTED_STATUSES,
+    is_confirmed_containment,
     RAN_STATUSES,
     TARGET_ENTITY_KEYS,
     execute_action,
@@ -98,11 +99,24 @@ def _log_analyst_action(db: Session, alert: Alert, username: str, action_type: s
     db.commit()
 
 
+@contextmanager
+def confirmed_response_mode(expected_simulation_mode: bool):
+    if integration_config.is_simulation_mode() != expected_simulation_mode:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "execution_mode_changed",
+                "message": "The execution mode changed. Review the current mode and confirm again.",
+            },
+        )
+    with integration_config.pin_approved_simulation_mode(expected_simulation_mode):
+        yield
+
+
 def _run_status(result: Dict[str, Any]) -> str:
-    """Request-level outcome of a playbook run: never 'Success' for simulated or partial work."""
-    if result.get("status") != "Contained":
-        return "Incomplete"
-    return "Simulated" if result.get("simulated") else "Success"
+    return {"Contained": "Success", "Dispatched": "Dispatched", "Simulated": "Simulated"}.get(
+        result.get("status"), "Incomplete"
+    )
 
 
 def _approve(db: Session, alert_id: int, username: str, playbook_id: Optional[int]) -> Dict[str, Any]:
@@ -319,6 +333,7 @@ def get_alert_vulnerabilities(
 @router.post("/{alert_id}/vulnerabilities/execute-hotl")
 def execute_cve_hotl_action(
     alert_id: int,
+    expected_simulation_mode: bool = Query(True),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_responder),
 ):
@@ -348,43 +363,49 @@ def execute_cve_hotl_action(
         )
 
     results, records = [], []
-    for target in targets:
-        decision = evaluate_action(db, alert, action, target, actor="analyst")
-        if decision.allowed:
-            record = execute_action(db, alert, action, target, executed_by=current_user.username)
-        else:
-            record = record_policy_block(db, alert, action, target, decision, executed_by=current_user.username)
-        records.append(record)
-        results.append({"policy": decision.to_dict(), "action": record.to_dict()})
+    with confirmed_response_mode(expected_simulation_mode):
+        for target in targets:
+            decision = evaluate_action(db, alert, action, target, actor="analyst")
+            if decision.allowed:
+                record = execute_action(db, alert, action, target, executed_by=current_user.username)
+            else:
+                record = record_policy_block(db, alert, action, target, decision, executed_by=current_user.username)
+            records.append(record)
+            results.append({"policy": decision.to_dict(), "action": record.to_dict()})
 
-    live = [r for r in records if r.status in EXECUTED_STATUSES]
+    confirmed = any(is_confirmed_containment(r) for r in records)
+    dispatched = any(r.status == "Dispatched" for r in records)
     executed = [r for r in records if r.status in RAN_STATUSES]
-    simulated = bool(executed) and not live  # rehearsal only: nothing real changed, so it is never "Contained"
+    simulated = bool(executed) and all(r.status == "Simulated" for r in executed)
+    response_status = "Contained" if confirmed else "Dispatched" if dispatched else "Simulated" if simulated else None
     cves = analysis.get("cves_detected") or []
     now = datetime.now(timezone.utc)
-    if executed and alert.status in ("New", "Triaged", "Monitoring"):
-        alert.status = "Simulated" if simulated else "Contained"
+    can_update = alert.status in ("New", "Triaged", "Monitoring", "Simulated") or (
+        alert.status == "Dispatched" and confirmed
+    )
+    if response_status and can_update:
+        alert.status = response_status
         alert.analyst_decision = f"NVD-recommended {action}" + (f" ({cves[0]})" if cves else "")
         alert.resolved_by = current_user.username
         alert.resolved_at = now
         db.commit()
         create_playbook_execution(
             db, alert_id=alert.alert_id, playbook_id=None,
-            status="Completed (NVD response, simulated)" if simulated else "Completed (NVD response)",
-            mttr_seconds=0.0 if simulated else runner.elapsed_seconds_since(alert.created_at),
+            status=f"{response_status} (NVD response)",
+            mttr_seconds=runner.elapsed_seconds_since(alert.created_at) if confirmed else 0.0,
         )
     _log_analyst_action(db, alert, current_user.username, "nvd_response", f"{action} via NVD recommendation",
                         f"{len(executed)} of {len(records)} target(s) executed")
 
-    outcome = "Not Executed" if not executed else ("Simulated" if simulated else "Success")
+    outcome = "Success" if confirmed else response_status or "Not Executed"
     return {
         "status": outcome,
         "action_executed": action,
         "new_status": alert.status,
         "results": results,
         "nvd_policy": nvd_policy,
-        "message": f"{action}: {len(executed)} of {len(records)} target(s) executed"
-                   + (" (SIMULATED - no real system was changed)" if simulated else "") + ".",
+        "message": f"{action}: {outcome}."
+                   + (" Endpoint confirmation is pending." if dispatched else ""),
     }
 
 
@@ -408,7 +429,8 @@ def submit_analyst_decision(
     now = datetime.now(timezone.utc)
 
     if req.decision == "take_action":
-        result = _approve(db, alert_id, analyst, playbook_id)
+        with confirmed_response_mode(req.expected_simulation_mode):
+            result = _approve(db, alert_id, analyst, playbook_id)
         db.refresh(alert)
         alert.analyst_decision = f"Escalated by analyst: {result['execution_status']}"
         alert.resolved_by = analyst
@@ -459,6 +481,7 @@ def submit_analyst_decision(
 def approve_alert(
     alert_id: int,
     playbook_id: Optional[int] = Query(None, description="Playbook to run when none matches the alert"),
+    expected_simulation_mode: bool = Query(True),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_responder),
 ):
@@ -467,7 +490,8 @@ def approve_alert(
     409 when no playbook applies and none is given. Policy still blocks protected or invalid targets.
     """
     alert = _get_alert_or_404(db, alert_id)
-    result = _approve(db, alert_id, current_user.username, playbook_id)
+    with confirmed_response_mode(expected_simulation_mode):
+        result = _approve(db, alert_id, current_user.username, playbook_id)
     db.refresh(alert)
     alert.resolved_by = current_user.username
     alert.resolved_at = datetime.now(timezone.utc)

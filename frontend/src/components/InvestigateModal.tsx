@@ -143,7 +143,7 @@ export default function InvestigateModal({
   onAlertUpdated,
 }: InvestigateModalProps) {
   const { user } = useAuth();
-  const { status: runtime } = useRuntimeStatus();
+  const { status: runtime, refresh: refreshRuntime } = useRuntimeStatus();
   const toast = useToast();
   const confirm = useConfirm();
   const responder = canRespond(user);
@@ -232,11 +232,17 @@ export default function InvestigateModal({
     setActionError(null);
     setActionNotice(null);
     try {
-      await fn();
+      const result = await fn();
       await fetchAlertDetail(detail.alert_id, true);
-      if (successText) setActionNotice(successText);
+      const message = result && typeof result === "object" && "message" in result ? result.message : null;
+      if (successText || typeof message === "string") {
+        setActionNotice(successText ?? (typeof message === "string" ? message : null));
+      }
       if (onAlertUpdated) onAlertUpdated();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "execution_mode_changed") {
+        await Promise.all([refreshRuntime(), fetchAlertDetail(detail.alert_id, true)]);
+      }
       const blockers = errorBlockers(err);
       setActionError(`${label} failed: ${describeError(err)}${blockers.length ? ` (${blockers.join("; ")})` : ""}`);
     } finally {
@@ -244,13 +250,14 @@ export default function InvestigateModal({
     }
   };
 
-  const simulationOn = (detail?.simulation_mode ?? runtime?.simulation_mode) === true;
+  const simulationMode = runtime?.simulation_mode ?? detail?.simulation_mode;
+  const simulationOn = simulationMode === true;
   const consequence = simulationOn
     ? "Simulation mode is on: each action is only rehearsed and recorded as SIMULATED. Nothing real changes and the alert is not contained."
-    : "Each action runs against the connector and may change real systems. Protected assets are refused by policy.";
+    : "Each action passes the response policy and may change real systems.";
 
   const handleApprove = async () => {
-    if (!detail) return;
+    if (!detail || typeof simulationMode !== "boolean") return;
     const ok = await confirm({
       title: `Approve containment for alert #${detail.alert_id}?`,
       message: `You approve the containment actions chosen by the matched playbook${detail.playbook ? ` (${detail.playbook.name})` : ""}.`,
@@ -261,8 +268,7 @@ export default function InvestigateModal({
     if (!ok) return;
     await runAction(
       "Approval",
-      () => api.approveAlert(detail.alert_id),
-      simulationOn ? "Approved. Actions were simulated: the alert is NOT contained." : "Containment approved. Check each action's execution mode in Response Actions."
+      () => api.approveAlert(detail.alert_id, simulationMode)
     );
   };
 
@@ -295,7 +301,7 @@ export default function InvestigateModal({
   };
 
   const handleLowTicketTakeAction = async () => {
-    if (!detail) return;
+    if (!detail || typeof simulationMode !== "boolean") return;
     const ok = await confirm({
       title: `Take action on alert #${detail.alert_id}?`,
       message: "You escalate this low-severity alert for containment.",
@@ -306,13 +312,13 @@ export default function InvestigateModal({
     if (!ok) return;
     await runAction(
       "Take action",
-      () => api.submitAlertDecision(detail.alert_id, "take_action", "Analyst escalated a low-severity alert for containment."),
-      simulationOn ? "Requested. Actions were simulated: the alert is NOT contained." : "Containment requested. Check each action's execution mode in Response Actions."
+      () => api.submitAlertDecision(detail.alert_id, "take_action",
+        "Analyst escalated a low-severity alert for containment.", simulationMode)
     );
   };
 
   const handleExecuteNvdHotl = async () => {
-    if (!detail) return;
+    if (!detail || typeof simulationMode !== "boolean") return;
     const action = vulnIntel?.hotl_autonomous_policy?.action_description || vulnIntel?.hotl_autonomous_policy?.action_type;
     const ok = await confirm({
       title: "Run NVD-recommended containment?",
@@ -324,8 +330,7 @@ export default function InvestigateModal({
     if (!ok) return;
     await runAction(
       "NVD-recommended containment",
-      () => api.executeNvdHotl(detail.alert_id),
-      simulationOn ? "Simulated only: the alert is NOT contained." : "NVD-recommended containment was executed."
+      () => api.executeNvdHotl(detail.alert_id, simulationMode)
     );
   };
 

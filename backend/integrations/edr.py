@@ -278,14 +278,14 @@ class WazuhActiveResponse:
             "confirmation": "Wazuh manager accepted and sent the command to the agent; the agent's own result is only in its active-responses.log",
             **tls_details,
         }
-        if failed_items or not affected:
+        if not affected:
             reasons = "; ".join(
                 str((item.get("error") or {}).get("message") or item) for item in failed_items
             ) or "No agent accepted the active-response command."
             return base.failed(action, target, provider, reasons, details=details, command=command, agents=agent_ids)
 
         logger.info(f"[{provider}] '{command}' accepted by agent(s) {affected} for {action} on {target}.")
-        return base.live(action, target, provider, details, command=command, agents=affected)
+        return base.live(action, target, provider, details, status="Dispatched", command=command, agents=affected)
 
     @staticmethod
     def _tls(cfg: Dict[str, str]) -> Tuple[Union[bool, str], Dict[str, Any], Optional[str]]:

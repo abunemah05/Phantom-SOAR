@@ -26,6 +26,7 @@ from reportlab.platypus import (
 )
 
 from backend.config import settings
+from backend.engine.actions import is_containment_action
 
 PRIMARY = colors.HexColor("#0f172a")
 ACCENT_BLUE = colors.HexColor("#2563eb")
@@ -39,6 +40,7 @@ ROW_ALT_BG = colors.HexColor("#f8fafc")
 STATUS_COLORS = {
     "Success": ACCENT_GREEN,
     "Simulated": ACCENT_AMBER,
+    "Dispatched": ACCENT_AMBER,
     "Awaiting Approval": ACCENT_AMBER,
     "Skipped": MUTED,
     "Blocked": ACCENT_RED,
@@ -113,9 +115,10 @@ def generate_pdf_report(alert_data: Dict[str, Any], output_path: Optional[str] =
     live_containment = [
         a for a in actions
         if a.get("status") == "Success" and a.get("execution_mode") != "simulated"
-        and a.get("connector") in ("edr", "firewall", "iam")
+        and is_containment_action(a.get("action_type"), a.get("connector"))
     ]
-    simulation_only = bool(simulated_actions) and not live_containment
+    dispatched_actions = [a for a in actions if a.get("status") == "Dispatched"]
+    simulation_only = bool(simulated_actions) and not (live_containment or dispatched_actions)
 
     story: List[Any] = []
     story.append(Paragraph(
@@ -147,6 +150,14 @@ def generate_pdf_report(alert_data: Dict[str, Any], output_path: Optional[str] =
             ("LEFTPADDING", (0, 0), (-1, -1), 8),
         ]))
         story.append(notice)
+        story.append(Spacer(1, 10))
+
+    if dispatched_actions:
+        story.append(Paragraph(
+            f"{len(dispatched_actions)} response action(s) dispatched to Wazuh. "
+            "The manager accepted delivery, and endpoint execution is unconfirmed.",
+            notice_style,
+        ))
         story.append(Spacer(1, 10))
 
     severity = str(alert_data.get("severity") or "Unknown")
@@ -252,7 +263,7 @@ def generate_pdf_report(alert_data: Dict[str, Any], output_path: Optional[str] =
         t_act.setStyle(_grid_style())
         story.append(t_act)
         story.append(Paragraph(
-            "Modes: live = command accepted by the real system; simulated = rehearsal only, nothing sent and not containment; "
+            "Live actions can be dispatched or confirmed. Simulated actions are rehearsals only. "
             "skipped = not run; blocked = held or denied by policy; failed = the connector reported an error.",
             cell_small,
         ))

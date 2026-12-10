@@ -6,6 +6,8 @@ An empty value in the database counts as "not set" and falls through to the
 environment, then to DEFAULTS.
 """
 import concurrent.futures
+from contextlib import contextmanager
+from contextvars import ContextVar
 import ipaddress
 import logging
 import os
@@ -212,9 +214,22 @@ def is_configured(*key_names: str, db: Optional[Session] = None) -> bool:
     return all(get_setting(k, db=db) for k in key_names)
 
 
+_approved_simulation_mode: ContextVar[Optional[bool]] = ContextVar("approved_simulation_mode", default=None)
+
+
+@contextmanager
+def pin_approved_simulation_mode(simulation: bool):
+    """Keep the checked mode for this approval, including every connector call it makes."""
+    token = _approved_simulation_mode.set(simulation)
+    try:
+        yield
+    finally:
+        _approved_simulation_mode.reset(token)
+
+
 def is_simulation_mode(db: Optional[Session] = None) -> bool:
-    """Simulation mode lets unconfigured connectors record clearly-labelled simulated actions."""
-    return get_bool("simulation_mode", db=db)
+    approved = _approved_simulation_mode.get()
+    return approved if approved is not None else get_bool("simulation_mode", db=db)
 
 
 # --- Safety helpers: production checks and protected assets -------------------

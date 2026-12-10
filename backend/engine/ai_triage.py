@@ -43,10 +43,11 @@ from backend.crud import create_containment_action, get_alert, get_ioc_artifacts
 from backend.engine import runner
 from backend.engine.actions import (
     ACTION_CATALOG,
-    CONTAINMENT_CONNECTORS,
     RAN_STATUSES,
     execute_action,
-    is_live_success,
+    is_confirmed_containment,
+    is_containment_action,
+    was_submitted,
     record_policy_block,
     resolve_action_name,
 )
@@ -588,8 +589,9 @@ def _run_action(
     key = _record_key(action, target, alert)
     db.expire_all()
     for record in db.query(ContainmentAction).filter(ContainmentAction.alert_id == alert.alert_id).all():
-        if is_live_success(record.status, record.execution_mode) and _record_key(record.action_type, record.target, alert) == key:
-            return {"skipped": f"already executed live (action #{record.action_id}); not repeated"}, None
+        if was_submitted(record.status, record.execution_mode) and _record_key(record.action_type, record.target, alert) == key:
+            outcome = "already dispatched" if record.status == "Dispatched" else "already executed live"
+            return {"skipped": f"{outcome} (action #{record.action_id}); not repeated"}, None
     record = execute_action(db, alert, action, target, params, executed_by=executed_by)
     return record.to_dict(), record
 
@@ -600,12 +602,17 @@ def _is_executed_record(entry: Any) -> bool:
 
 def _apply_alert_outcome(db: Session, alert: Alert, records: List[Any], label: str, by: str) -> Optional[str]:
     """Move the alert to Contained (a LIVE containment action succeeded) or Simulated (only rehearsed); else leave it."""
-    live = [r for r in records if r.connector in CONTAINMENT_CONNECTORS and is_live_success(r.status, r.execution_mode)]
-    simulated = [r for r in records if r.connector in CONTAINMENT_CONNECTORS and r.status == "Simulated"]
-    new_status = "Contained" if live else ("Simulated" if simulated else None)
+    live = any(is_confirmed_containment(r) for r in records)
+    dispatched = any(r.status == "Dispatched" for r in records)
+    simulated = any(r.status == "Simulated" and is_containment_action(r.action_type, r.connector) for r in records)
+    new_status = "Contained" if live else "Dispatched" if dispatched else "Simulated" if simulated else None
     if new_status is None:
         return None
-    allowed_from = ["New", "Triaged", "Monitoring"] + (["Simulated"] if new_status == "Contained" else [])
+    allowed_from = ["New", "Triaged", "Monitoring"]
+    if new_status in ("Dispatched", "Contained"):
+        allowed_from.append("Simulated")
+    if new_status == "Contained":
+        allowed_from.append("Dispatched")
     changed = (
         db.query(Alert)
         .filter(Alert.alert_id == alert.alert_id, Alert.status.in_(allowed_from))

@@ -308,7 +308,7 @@ def get_analyst_activity_report(
     actions = action_query.all()
     by_mode: Dict[str, int] = {}
     for act in actions:
-        mode = act.execution_mode or "unrecorded"
+        mode = "dispatched" if act.status == "Dispatched" else act.execution_mode or "unrecorded"
         by_mode[mode] = by_mode.get(mode, 0) + 1
 
     user_roles = {u.username: u.role for u in db.query(User).all() if not u.is_service_account}

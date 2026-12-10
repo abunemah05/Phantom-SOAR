@@ -32,7 +32,7 @@ from backend.dependencies import get_current_service_account, get_current_user
 from backend.engine import ai_triage
 from backend.engine.actions import list_actions
 from backend.models import AgentProposal, User
-from backend.routers.alerts import mask_for, require_responder
+from backend.routers.alerts import confirmed_response_mode, mask_for, require_responder
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,7 @@ class DecisionBody(BaseModel):
 
 
 class ApproveBody(DecisionBody):
+    expected_simulation_mode: bool = True
     action_indexes: Optional[List[int]] = Field(default=None, max_length=ai_triage.MAX_ACTIONS)
 
 
@@ -120,7 +121,8 @@ def approve_proposal(
     """Approve a pending proposal and run its (selected) actions as this analyst. 409 when already decided."""
     body = body or ApproveBody()
     try:
-        proposal, results = ai_triage.approve_proposal(db, proposal_id, user.username, body.notes, body.action_indexes)
+        with confirmed_response_mode(body.expected_simulation_mode):
+            proposal, results = ai_triage.approve_proposal(db, proposal_id, user.username, body.notes, body.action_indexes)
     except ai_triage.AITriageError as exc:
         raise _http_error(exc)
     return {"proposal": proposal.to_dict(), "results": results}
