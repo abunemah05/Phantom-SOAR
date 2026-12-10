@@ -432,6 +432,7 @@ export interface ProposalApprovalResult {
 }
 
 export interface AlertDetail extends Alert {
+  ingest_sender?: string | null;
   ioc_artifacts: IocArtifact[];
   playbook_executions: PlaybookExecution[];
   containment_actions: ContainmentAction[];

@@ -301,6 +301,7 @@ class AlertResponse(AlertBase):
     model_config = ConfigDict(from_attributes=True)
 
 class AlertDetailResponse(AlertResponse):
+    ingest_sender: Optional[str] = None
     ioc_artifacts: List[IocArtifactResponse] = []
     playbook_executions: List[PlaybookExecutionResponse] = []
     containment_actions: List[ContainmentActionResponse] = []

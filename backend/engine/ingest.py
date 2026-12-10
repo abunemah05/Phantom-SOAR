@@ -101,7 +101,7 @@ def map_wazuh_level_to_severity(level: int) -> str:
 
 
 def normalize_severity(value: Any) -> Optional[str]:
-    text = str(value or "").strip().capitalize()
+    text = value.strip().capitalize() if isinstance(value, str) else ""
     return text if text in SEVERITIES else None
 
 
@@ -113,9 +113,12 @@ def determine_severity(payload: Dict[str, Any], source: str) -> Tuple[str, str]:
     """
     if source in ("wazuh", "demo"):
         rule = payload.get("rule") if isinstance(payload.get("rule"), dict) else {}
+        raw_level = rule.get("level")
         try:
-            level = int(rule.get("level"))
+            level = int(raw_level) if type(raw_level) is int or isinstance(raw_level, str) else None
         except (TypeError, ValueError):
+            level = None
+        if level is None or not 0 <= level <= 16:
             return DEFAULT_SEVERITY, f"rule.level missing or invalid; defaulted to {DEFAULT_SEVERITY}"
         return map_wazuh_level_to_severity(level), f"Wazuh rule.level {level}"
 
@@ -125,7 +128,7 @@ def determine_severity(payload: Dict[str, Any], source: str) -> Tuple[str, str]:
         return severity, f"{source.upper()} severity field '{raw}'"
     if raw in (None, ""):
         return DEFAULT_SEVERITY, f"severity field missing; defaulted to {DEFAULT_SEVERITY}"
-    return DEFAULT_SEVERITY, f"severity field '{raw}' is not Critical/High/Medium/Low; defaulted to {DEFAULT_SEVERITY}"
+    return DEFAULT_SEVERITY, f"severity field is not Critical/High/Medium/Low; defaulted to {DEFAULT_SEVERITY}"
 
 
 def escalated_severity(current: str, verdicts: Iterable[str]) -> Optional[str]:
@@ -203,13 +206,21 @@ def _scan_text(text: str, key: str, excluded_ips: set, excluded_hosts: set) -> L
     """Indicators in one string, in order: URLs (plus their host), hashes, IPs, domains."""
     found: List[Tuple[str, str]] = []
     text = refang(text)
-    remainder = text
-
-    for match in _URL_RE.findall(text):
-        url = match.rstrip(").,;:!?]}'\"")
+    for match in _URL_RE.finditer(text):
+        url = match.group().rstrip(").,;:!?}'\"")
+        # Strip surrounding punctuation without dropping a bracketed IPv6 authority's closing bracket.
+        if "[" not in url:
+            url = url.rstrip("]")
+        try:
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+            _ = parsed.port  # Reject invalid port values as well as invalid bracketed hosts.
+        except ValueError:
+            continue
+        if not host:
+            continue
         found.append(("URL", url))
-        host = (urlparse(url).hostname or "").lower()
-        if host and host not in excluded_hosts:
+        if host not in excluded_hosts:
             ip = _usable_ip(host, excluded_ips)
             if ip:
                 found.append(("IP", ip))
@@ -217,9 +228,8 @@ def _scan_text(text: str, key: str, excluded_ips: set, excluded_hosts: set) -> L
                 domain = _valid_domain(host, from_domain_field=True)
                 if domain:
                     found.append(("Domain", domain))
-        remainder = remainder.replace(match, " ")
 
-    remainder = _EMAIL_RE.sub(" ", remainder)
+    remainder = _EMAIL_RE.sub(" ", _URL_RE.sub(" ", text))
 
     for h in _HASH_RE.findall(remainder):
         if not h.isdigit() and len(set(h.lower())) > 2:
@@ -628,39 +638,51 @@ def re_enrich_incomplete_iocs(alert_id: int, artifact_ids: List[int], attempt: i
             "rescheduled": rescheduled, "escalated_from": escalated_from, "processing": processing}
 
 
+def _first_text(*values: Any) -> Optional[str]:
+    return next((value.strip() for value in values if isinstance(value, str) and value.strip()), None)
+
+
+def _rule_id(default: str, *values: Any) -> str:
+    return _first_text(*(str(value) if type(value) is int else value for value in values)) or default
+
+
 def _alert_identity(payload: Dict[str, Any], source: str) -> Dict[str, Any]:
     """rule_id, human description, and log target for each payload format."""
     if source in ("wazuh", "demo"):
         rule = payload.get("rule") if isinstance(payload.get("rule"), dict) else {}
         agent = payload.get("agent") if isinstance(payload.get("agent"), dict) else {}
-        rule_id = str(rule.get("id") or payload.get("rule_id") or "WAZUH-UNKNOWN")
-        description = str(rule.get("description") or f"Wazuh rule {rule_id}")
-        return {"rule_id": rule_id, "description": description, "target": agent.get("name") or rule_id}
+        rule_id = _rule_id("WAZUH-UNKNOWN", rule.get("id"), payload.get("rule_id"))
+        description = _first_text(rule.get("description")) or f"Wazuh rule {rule_id}"
+        return {"rule_id": rule_id, "description": description, "target": _first_text(agent.get("name")) or rule_id}
 
     if source == "edr":
         process = payload.get("process") if isinstance(payload.get("process"), dict) else {}
         agent = payload.get("agent") if isinstance(payload.get("agent"), dict) else {}
-        hostname = agent.get("hostname") or agent.get("name") or payload.get("hostname")
-        process_name = process.get("name") or payload.get("process_name")
-        rule_id = str(payload.get("rule_id") or payload.get("alert_id") or payload.get("detection_id") or "EDR-UNSPECIFIED")
-        description = str(payload.get("description") or (
+        hostname = _first_text(agent.get("hostname"), agent.get("name"), payload.get("hostname"))
+        process_name = _first_text(process.get("name"), payload.get("process_name"))
+        rule_id = _rule_id("EDR-UNSPECIFIED", payload.get("rule_id"), payload.get("alert_id"), payload.get("detection_id"))
+        description = _first_text(payload.get("description")) or (
             f"EDR detection: {process_name or 'unknown process'} on {hostname or 'unknown host'}"
-        ))
+        )
         pid = process.get("pid")
-        target = f"{hostname or 'unknown host'}" + (f" (PID {pid})" if pid is not None else "")
+        pid = str(pid) if type(pid) is int else _first_text(pid)
+        target = f"{hostname or 'unknown host'}" + (f" (PID {pid})" if pid else "")
         return {"rule_id": rule_id, "description": description, "target": target,
                 "hostname": hostname, "process_name": process_name}
 
-    rule_id = str(payload.get("incident_id") or payload.get("id") or "XDR-UNSPECIFIED")
-    layers = payload.get("correlated_layers") if isinstance(payload.get("correlated_layers"), list) else []
-    tactic = payload.get("mitre_tactic")
-    description = str(payload.get("description") or (
-        f"XDR correlated incident{': ' + str(tactic) if tactic else ''}"
-        f"{' across ' + ', '.join(map(str, layers)) if layers else ''}"
-    ))
-    hosts = payload.get("target") or payload.get("hosts")
+    rule_id = _rule_id("XDR-UNSPECIFIED", payload.get("incident_id"), payload.get("id"))
+    raw_layers = payload.get("correlated_layers")
+    layers = [item.strip() for item in raw_layers if isinstance(item, str) and item.strip()] if isinstance(raw_layers, list) else []
+    tactic = _first_text(payload.get("mitre_tactic"))
+    description = _first_text(payload.get("description")) or (
+        f"XDR correlated incident{': ' + tactic if tactic else ''}"
+        f"{' across ' + ', '.join(layers) if layers else ''}"
+    )
+    hosts = _first_text(payload.get("target"), payload.get("hosts"))
+    if not hosts and isinstance(payload.get("hosts"), list):
+        hosts = ", ".join(host.strip() for host in payload["hosts"] if isinstance(host, str) and host.strip())
     return {"rule_id": rule_id, "description": description,
-            "target": str(hosts) if hosts else rule_id, "correlated_layers": layers}
+            "target": hosts or rule_id, "correlated_layers": layers}
 
 
 @dataclass
@@ -683,7 +705,9 @@ class IngestResult:
         return self.processing == "celery"
 
 
-def ingest_alert_with_details(db: Session, payload: Dict[str, Any], source: str) -> IngestResult:
+def ingest_alert_with_details(
+    db: Session, payload: Dict[str, Any], source: str, *, ingest_sender: Optional[str] = None,
+) -> IngestResult:
     """Save the alert and its IOCs, then hand enrichment + processing to a worker (or run inline).
 
     Returns as soon as the alert is stored and the task is queued. With no reachable broker the
@@ -699,53 +723,60 @@ def ingest_alert_with_details(db: Session, payload: Dict[str, Any], source: str)
 
     severity, basis = determine_severity(payload, source)
     identity = _alert_identity(payload, source)
-    alert = create_alert(db, {
-        "rule_id": identity["rule_id"][:100],
-        "source": SOURCE_LABELS[source],
-        "severity": severity,
-        "status": "New",
-        "raw_payload": payload,
-    })
-
     iocs, dropped_iocs = extract_iocs_detailed(payload)
     dropped = len(dropped_iocs)
-    for ioc in iocs:
-        create_ioc_artifact(
-            db=db, alert_id=alert.alert_id, artifact_type=ioc["artifact_type"], value=ioc["value"],
-            threat_score=0, verdict="Unknown", enrichment_status="pending", tip_results=None,
-        )
-    if dropped:
-        logger.warning(f"Alert #{alert.alert_id}: {dropped} indicator(s) beyond the {MAX_IOCS_PER_ALERT}-IOC cap were not stored.")
+
+    # Commit the evidence and its intake log together before a worker can see the alert.
+    try:
+        alert = create_alert(db, {
+            "rule_id": identity["rule_id"][:100],
+            "source": SOURCE_LABELS[source],
+            "severity": severity,
+            "status": "New",
+            "raw_payload": payload,
+            "ingest_sender": ingest_sender,
+        }, commit=False)
+        alert_id = alert.alert_id
+        for ioc in iocs:
+            create_ioc_artifact(db, alert_id, ioc["artifact_type"], ioc["value"], commit=False)
+        if dropped:
+            record_log(
+                db=db, source=LOG_SOURCES[source], level="WARNING",
+                message=(f"Alert #{alert_id}: {dropped} indicator(s) exceeded the {MAX_IOCS_PER_ALERT}-IOC limit and were "
+                         "not enriched; review the raw payload for the rest."),
+                target=f"Alert #{alert_id}",
+                details={"alert_id": alert_id, "iocs_dropped": dropped, "ioc_cap": MAX_IOCS_PER_ALERT,
+                         "dropped_sample": dropped_iocs[:25]},
+                commit=False,
+            )
+
+        lab = source == "demo"
+        received = "Lab simulation alert received (Wazuh format)" if lab else f"{SOURCE_LABELS[source]} alert received"
+        level = {"Critical": "CRITICAL", "High": "ACTION"}.get(severity, "WARNING")
         record_log(
-            db=db, source=LOG_SOURCES[source], level="WARNING",
-            message=(f"Alert #{alert.alert_id}: {dropped} indicator(s) exceeded the {MAX_IOCS_PER_ALERT}-IOC limit and were "
-                     "not enriched; review the raw payload for the rest."),
-            target=f"Alert #{alert.alert_id}",
-            details={"alert_id": alert.alert_id, "iocs_dropped": dropped, "ioc_cap": MAX_IOCS_PER_ALERT,
-                     "dropped_sample": dropped_iocs[:25]},
+            db=db, source=LOG_SOURCES[source], level=level,
+            message=f"{received}: {identity['description']} (Alert #{alert_id}, severity {severity}).",
+            target=identity["target"],
+            details={
+                "alert_id": alert_id,
+                "rule_id": alert.rule_id,
+                "severity": severity,
+                "severity_basis": basis,
+                "ioc_count": len(iocs),
+                "iocs_dropped": dropped,
+                "lab_simulation": lab,
+                "ingest_sender": ingest_sender,
+            },
+            commit=False,
         )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
-    lab = source == "demo"
-    received = "Lab simulation alert received (Wazuh format)" if lab else f"{SOURCE_LABELS[source]} alert received"
-    level = {"Critical": "CRITICAL", "High": "ACTION"}.get(alert.severity, "WARNING")
-    record_log(
-        db=db,
-        source=LOG_SOURCES[source],
-        level=level,
-        message=f"{received}: {identity['description']} (Alert #{alert.alert_id}, severity {alert.severity}).",
-        target=str(identity["target"])[:200],
-        details={
-            "alert_id": alert.alert_id,
-            "rule_id": alert.rule_id,
-            "severity": alert.severity,
-            "severity_basis": basis,
-            "ioc_count": len(iocs),
-            "iocs_dropped": dropped,
-            "lab_simulation": lab,
-        },
-    )
+    if dropped:
+        logger.warning(f"Alert #{alert_id}: {dropped} indicator(s) beyond the {MAX_IOCS_PER_ALERT}-IOC cap were not stored.")
 
-    alert_id = alert.alert_id
     processing = dispatch_alert_processing(alert_id)
     if processing == "failed":
         record_log(

@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { Alert, DashboardMetrics } from "@/lib/types";
 import { api } from "@/lib/api";
+import { ruleDescription } from "@/lib/alertPayload";
 import { describeError } from "@/lib/errors";
 import { formatDuration } from "@/lib/format";
 import { canAdminister, canViewConfig } from "@/lib/roles";
@@ -369,7 +370,7 @@ export default function DashboardPage() {
                         <td className="py-3.5 px-4 font-mono font-bold text-white">#{alert.alert_id}</td>
                         <td className="py-3.5 px-4 max-w-xs truncate text-slate-200">
                           <span className="font-semibold block">{alert.rule_id}</span>
-                          <span className="text-[11px] text-slate-400 truncate block">{alert.raw_payload?.rule?.description || alert.rule_id}</span>
+                          <span className="text-[11px] text-slate-400 truncate block">{ruleDescription(alert.raw_payload) ?? alert.rule_id}</span>
                         </td>
                         <td className="py-3.5 px-4"><SeverityBadge severity={alert.severity} /></td>
                         <td className="py-3.5 px-4"><AlertStatusBadge status={alert.status} /></td>

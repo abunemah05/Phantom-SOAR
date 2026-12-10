@@ -408,13 +408,17 @@ export const api = {
   getDashboardMetrics: (): Promise<DashboardMetrics> => fetchJson(`${API_BASE}/alerts/metrics/dashboard`),
 
   // --- Alerts & forensics ------------------------------------------------------------
-  getAlerts: (params?: { severity?: string; status?: string; skip?: number; limit?: number }): Promise<Alert[]> => {
+  getAlerts: (
+    params?: { severity?: string; status?: string; skip?: number; beforeId?: number; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<Alert[]> => {
     const query = new URLSearchParams();
     if (params?.severity) query.append('severity', params.severity);
     if (params?.status) query.append('status', params.status);
     if (params?.skip) query.append('skip', String(params.skip));
+    if (params?.beforeId) query.append('before_id', String(params.beforeId));
     if (params?.limit) query.append('limit', String(params.limit));
-    return fetchJson(`${API_BASE}/alerts?${query.toString()}`);
+    return fetchJson(`${API_BASE}/alerts?${query.toString()}`, { signal });
   },
 
   /**

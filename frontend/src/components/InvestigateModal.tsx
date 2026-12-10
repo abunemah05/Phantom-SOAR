@@ -36,6 +36,7 @@ import {
   VulnerabilityIntel,
 } from "@/lib/types";
 import { api } from "@/lib/api";
+import { affectedAsset, ruleDescription, ruleLevel } from "@/lib/alertPayload";
 import { ApiError, describeError, errorBlockers } from "@/lib/errors";
 import { formatDateTime, formatDuration, parseApiDate } from "@/lib/format";
 import { canRespond } from "@/lib/roles";
@@ -435,7 +436,8 @@ export default function InvestigateModal({
   const proposals: AgentProposal[] = detail?.agent_proposals ?? [];
 
   const isLowTicket = detail?.severity?.toLowerCase() === "low";
-  const affectedAsset = detail?.raw_payload?.agent?.name || detail?.raw_payload?.agent?.ip || null;
+  const assetName = affectedAsset(detail?.raw_payload);
+  const detectionLevel = ruleLevel(detail?.raw_payload);
 
   const timeline: Array<{ at: string; title: string; detail?: string | null; kind: string }> = detail
     ? [
@@ -646,7 +648,7 @@ export default function InvestigateModal({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-400">Affected Asset:</span>
-                  <span className="font-mono text-blue-300">{affectedAsset || "Not in payload"}</span>
+                  <span className="font-mono text-blue-300">{assetName ?? "Not in payload"}</span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-400">Matched Playbook:</span>
@@ -898,11 +900,16 @@ export default function InvestigateModal({
                         </div>
                         <div className="text-xs text-slate-300">
                           <span className="font-semibold text-white">Description:</span>{" "}
-                          {detail.raw_payload?.rule?.description || "No description in payload"}
+                          {ruleDescription(detail.raw_payload) ?? "No description in payload"}
                         </div>
-                        {detail.raw_payload?.rule?.level !== undefined && (
+                        {detail.ingest_sender && (
                           <div className="text-xs text-slate-300">
-                            <span className="font-semibold text-white">Rule level:</span> {String(detail.raw_payload.rule.level)}
+                            <span className="font-semibold text-white">Ingest sender:</span> {detail.ingest_sender}
+                          </div>
+                        )}
+                        {detectionLevel !== null && (
+                          <div className="text-xs text-slate-300">
+                            <span className="font-semibold text-white">Rule level:</span> {detectionLevel}
                           </div>
                         )}
                       </div>

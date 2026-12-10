@@ -1,5 +1,5 @@
 import json
-import logging
+from math import isfinite
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -10,8 +10,6 @@ from backend.database import get_db
 from backend.dependencies import require_ingest_token
 from backend.engine.ingest import IngestResult, ingest_alert_with_details
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(
     prefix="/webhooks",
     tags=["Webhooks & Ingestion"],
@@ -20,6 +18,7 @@ router = APIRouter(
 )
 
 MAX_WEBHOOK_BODY_BYTES = 1024 * 1024
+MAX_WEBHOOK_DEPTH = 32
 
 _JSON_OBJECT_BODY = {
     "requestBody": {
@@ -27,6 +26,29 @@ _JSON_OBJECT_BODY = {
         "content": {"application/json": {"schema": {"type": "object", "additionalProperties": True}}},
     }
 }
+
+
+def _validate_json_value(value: Any, depth: int = 0) -> None:
+    """Accept extensible vendor JSON that can be stored and served on both databases."""
+    if depth > MAX_WEBHOOK_DEPTH:
+        raise ValueError(f"Alert payload cannot be nested more than {MAX_WEBHOOK_DEPTH} levels.")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _validate_json_value(key, depth + 1)
+            _validate_json_value(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_json_value(item, depth + 1)
+    elif isinstance(value, str):
+        # PostgreSQL text rejects NUL. Unpaired surrogates also fail when encoded for the API.
+        if "\x00" in value:
+            raise ValueError("Alert payload cannot contain null characters in strings.")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("Alert payload contains invalid Unicode text.") from exc
+    elif isinstance(value, float) and not isfinite(value):
+        raise ValueError("Alert payload numbers must be finite.")
 
 
 async def read_json_payload(request: Request) -> Dict[str, Any]:
@@ -37,6 +59,8 @@ async def read_json_payload(request: Request) -> Dict[str, Any]:
             declared_size = int(declared)
         except ValueError:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Content-Length header.")
+        if declared_size < 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Content-Length header.")
         if declared_size > MAX_WEBHOOK_BODY_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
@@ -45,19 +69,23 @@ async def read_json_payload(request: Request) -> Dict[str, Any]:
 
     body = bytearray()
     async for chunk in request.stream():
-        body.extend(chunk)
-        if len(body) > MAX_WEBHOOK_BODY_BYTES:
+        if len(body) + len(chunk) > MAX_WEBHOOK_BODY_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail=f"Alert payload exceeds {MAX_WEBHOOK_BODY_BYTES} bytes.",
             )
+        body.extend(chunk)
 
     try:
         payload = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Request body is not valid JSON.")
     if not isinstance(payload, dict):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Request body must be a JSON object.")
+    try:
+        _validate_json_value(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     return payload
 
 
@@ -83,23 +111,23 @@ def _base_response(result: IngestResult, label: str) -> Dict[str, Any]:
 
 
 @router.post("/wazuh", status_code=status.HTTP_201_CREATED, openapi_extra=_JSON_OBJECT_BODY)
-def ingest_wazuh_alert(payload: Dict[str, Any] = Depends(read_json_payload), db: Session = Depends(get_db)):
+def ingest_wazuh_alert(request: Request, payload: Dict[str, Any] = Depends(read_json_payload), db: Session = Depends(get_db)):
     """Ingest a Wazuh alert (JSON). Severity comes from rule.level only.
 
     Requires the X-Phantom-Ingest-Token header.
     """
-    result = ingest_alert_with_details(db, payload, "wazuh")
+    result = ingest_alert_with_details(db, payload, "wazuh", ingest_sender=request.state.ingest_sender)
     return _base_response(result, "Wazuh alert")
 
 
 @router.post("/edr", status_code=status.HTTP_201_CREATED, openapi_extra=_JSON_OBJECT_BODY)
-def ingest_edr_alert(payload: Dict[str, Any] = Depends(read_json_payload), db: Session = Depends(get_db)):
+def ingest_edr_alert(request: Request, payload: Dict[str, Any] = Depends(read_json_payload), db: Session = Depends(get_db)):
     """Ingest an EDR detection. Severity comes from the payload "severity" field
     (Critical/High/Medium/Low; anything else defaults to Medium).
 
     Requires the X-Phantom-Ingest-Token header.
     """
-    result = ingest_alert_with_details(db, payload, "edr")
+    result = ingest_alert_with_details(db, payload, "edr", ingest_sender=request.state.ingest_sender)
     response = _base_response(result, "EDR alert")
     response["target_host"] = result.identity.get("hostname")
     response["target_process"] = result.identity.get("process_name")
@@ -107,13 +135,13 @@ def ingest_edr_alert(payload: Dict[str, Any] = Depends(read_json_payload), db: S
 
 
 @router.post("/xdr", status_code=status.HTTP_201_CREATED, openapi_extra=_JSON_OBJECT_BODY)
-def ingest_xdr_incident(payload: Dict[str, Any] = Depends(read_json_payload), db: Session = Depends(get_db)):
+def ingest_xdr_incident(request: Request, payload: Dict[str, Any] = Depends(read_json_payload), db: Session = Depends(get_db)):
     """Ingest an XDR correlated incident. Severity comes from the payload "severity" field
     (Critical/High/Medium/Low; anything else defaults to Medium).
 
     Requires the X-Phantom-Ingest-Token header.
     """
-    result = ingest_alert_with_details(db, payload, "xdr")
+    result = ingest_alert_with_details(db, payload, "xdr", ingest_sender=request.state.ingest_sender)
     response = _base_response(result, "XDR incident")
     response["correlated_layers"] = result.identity.get("correlated_layers", [])
     return response

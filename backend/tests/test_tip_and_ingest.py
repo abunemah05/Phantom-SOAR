@@ -301,6 +301,52 @@ def test_webhook_rejects_oversized_and_non_object_bodies(client, ingest_headers)
     assert resp.status_code == 422
 
 
+def test_url_parser_keeps_complete_bracketed_ipv6_authority():
+    iocs, dropped = extract_iocs(_wazuh(url="https://[2001:db8::a]"))
+    assert ("URL", "https://[2001:db8::a]") in [(ioc["artifact_type"], ioc["value"]) for ioc in iocs]
+    assert dropped == 0
+
+
+@pytest.mark.parametrize("content", [
+    '{"reading": NaN}',
+    '{"reading": 1e1000}',
+    '{"description": "\\u0000"}',
+    '{"description": "\\ud800"}',
+    '{"data":' + "[" * 40 + "null" + "]" * 40 + "}",
+])
+def test_webhook_rejects_json_that_cannot_be_safely_stored(client, ingest_headers, monkeypatch, content):
+    from backend.routers import webhooks
+
+    def unexpected_ingest(*args, **kwargs):
+        pytest.fail("Invalid telemetry reached persistence")
+
+    monkeypatch.setattr(webhooks, "ingest_alert_with_details", unexpected_ingest)
+    response = client.post("/api/webhooks/wazuh", content=content, headers=ingest_headers)
+    assert response.status_code == 422, response.text
+
+
+def test_malformed_optional_fields_and_url_do_not_strand_alert(client, admin_headers, ingest_headers, monkeypatch):
+    from backend.engine import ingest
+
+    def malformed_url(_):
+        raise ValueError("simulated invalid URL authority")
+
+    monkeypatch.setattr(ingest, "dispatch_alert_processing", lambda _: "celery")
+    monkeypatch.setattr(ingest, "urlparse", malformed_url)
+    payload = _wazuh(level={"unexpected": 8}, srcip="198.51.100.45", url="https://test.example")
+    payload["rule"]["description"] = {"extra": "Vendor context"}
+    payload["agent"]["name"] = ["unexpected", "value"]
+    response = client.post("/api/webhooks/wazuh", json=payload, headers=ingest_headers)
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["processing"] == "celery"
+    assert body["severity"] == "Medium"
+    assert [(ioc["artifact_type"], ioc["value"]) for ioc in body["iocs"]] == [("IP", "198.51.100.45")]
+    detail = client.get(f"/api/alerts/{body['alert_id']}", headers=admin_headers).json()
+    assert detail["raw_payload"] == payload
+
+
 def test_wazuh_ingest_stores_tip_results(client, ingest_headers):
     from backend.database import SessionLocal
     from backend.models import IocArtifact

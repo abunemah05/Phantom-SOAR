@@ -62,8 +62,19 @@ def test_ingest_token_lifecycle(client, admin_h, monkeypatch):
     mine = next(t for t in listing.json() if t["name"] == "ws6-wazuh-prod")
     assert "token" not in mine and "token_hash" not in mine and token not in listing.text
 
-    ok = client.post("/api/webhooks/wazuh", json=HOOK, headers=hook_headers(token))
+    ok = client.post(
+        "/api/webhooks/wazuh",
+        json={**HOOK, "ingest_sender": "sender-claimed-in-payload"},
+        headers=hook_headers(token),
+    )
     assert ok.status_code == 201, ok.text
+    alert_id = ok.json()["alert_id"]
+    detail = client.get(f"/api/alerts/{alert_id}", headers=admin_h).json()
+    assert detail["ingest_sender"] == "ws6-wazuh-prod"
+    logs = client.get("/api/logs", params={"source": "SIEM"}, headers=admin_h).json()
+    intake = next(log for log in logs if log["details"].get("alert_id") == alert_id)
+    assert intake["details"]["ingest_sender"] == "ws6-wazuh-prod"
+    assert token not in json.dumps(intake)
     after = next(t for t in client.get("/api/ingest-tokens", headers=admin_h).json() if t["name"] == "ws6-wazuh-prod")
     assert after["last_used_at"] is not None
 
