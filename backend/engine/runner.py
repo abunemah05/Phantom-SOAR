@@ -51,11 +51,12 @@ from backend.crud import (
 from backend.database import SessionLocal
 from backend.engine.actions import (
     ACTION_CATALOG,
-    CONTAINMENT_CONNECTORS,
     TARGET_ENTITY_KEYS,
     alert_agent,
     execute_action,
-    is_live_success,
+    is_confirmed_containment,
+    is_containment_action,
+    was_submitted,
     pseudo_step_kind,
     record_policy_block,
     resolve_action_name,
@@ -357,8 +358,8 @@ def run_playbook_steps(
     """Execute a playbook's steps for an alert. Steps already executed for the alert are not repeated."""
     entities = get_alert_entities(alert, iocs)
     existing = list(alert.containment_actions or [])
-    # Only a LIVE Success is done. Simulated, Failed, Skipped and Blocked records are redone.
-    done = _live_done_keys(db, alert, existing)
+    # Skip already submitted live commands, including those still awaiting endpoint confirmation.
+    done = _submitted_actions(db, alert, existing)
     held = {}
     for ca in existing:
         if ca.status == "Awaiting Approval":
@@ -409,9 +410,10 @@ def run_playbook_steps(
 
         for target in targets:
             if canonical:
-                done |= _live_done_keys(db, alert)  # another worker may have executed it meanwhile
-            if canonical and _record_key(canonical, target, alert) in done:
-                reused.append({"action": canonical, "target": target})
+                done.update(_submitted_actions(db, alert))  # another worker may have submitted it meanwhile
+            key = _record_key(canonical, target, alert)
+            if canonical and key in done:
+                reused.append({"action": canonical, "target": target, "status": done[key]})
                 continue
             decision = evaluate_action(db, alert, canonical or name, target, params, actor="playbook")
             if not decision.allowed or (decision.requires_approval and not approved):
@@ -419,8 +421,7 @@ def run_playbook_steps(
                 continue
             record = execute_action(db, alert, canonical, target, params, executed_by=executed_by)
             records.append(record)
-            key = _record_key(canonical, target, alert)
-            done.add(key)
+            done[key] = record.status
             approved_holds = held.pop(key, [])
             for pending in approved_holds:
                 _resolve_held(pending, "Approved", executed_by, record.action_id)
@@ -430,13 +431,13 @@ def run_playbook_steps(
     return {"records": records, "notes": notes, "already_done": reused, "paused_at_gate": paused_at_gate}
 
 
-def _live_done_keys(db: Session, alert: Alert, records: Optional[List[Any]] = None) -> set:
+def _submitted_actions(db: Session, alert: Alert, records: Optional[List[Any]] = None) -> dict:
     if records is None:
         db.expire_all()
         records = db.query(ContainmentAction).filter(ContainmentAction.alert_id == alert.alert_id).all()
     return {
-        _record_key(ca.action_type, ca.target, alert)
-        for ca in records if is_live_success(ca.status, ca.execution_mode)
+        _record_key(ca.action_type, ca.target, alert): ca.status
+        for ca in records if was_submitted(ca.status, ca.execution_mode)
     }
 
 
@@ -464,13 +465,15 @@ def _classify_run(run: Dict[str, Any], mode: str) -> Dict[str, Any]:
     A run whose containment actions all merely simulated ends as "Simulated": nothing is contained.
     """
     records = run["records"]
-    containment_ok = [
-        r for r in records if r.connector in CONTAINMENT_CONNECTORS and is_live_success(r.status, r.execution_mode)
-    ]
-    containment_sim = [r for r in records if r.connector in CONTAINMENT_CONNECTORS and r.status == "Simulated"]
-    reused_ok = [
-        r for r in run["already_done"] if ACTION_CATALOG.get(r["action"], {}).get("connector") in CONTAINMENT_CONNECTORS
-    ]
+    containment_ok = any(is_confirmed_containment(r) for r in records)
+    containment_sim = any(r.status == "Simulated" and is_containment_action(r.action_type, r.connector) for r in records)
+    reused_containment = {
+        r["status"] for r in run["already_done"]
+        if is_containment_action(r["action"], ACTION_CATALOG.get(r["action"], {}).get("connector"))
+    }
+    dispatched = any(r.status == "Dispatched" for r in records) or any(
+        r["status"] == "Dispatched" for r in run["already_done"]
+    )
     awaiting = [r for r in records if r.status == "Awaiting Approval"]
     problems = [
         r for r in records
@@ -482,12 +485,16 @@ def _classify_run(run: Dict[str, Any], mode: str) -> Dict[str, Any]:
 
     if run["paused_at_gate"] or awaiting:
         return {"alert_status": "Triaged", "execution_status": f"Awaiting Approval ({mode})", "simulated": simulated}
-    if not containment_ok and not reused_ok:
+    if not containment_ok and "Success" not in reused_containment:
+        if dispatched:
+            qualifier = "Partial dispatch" if problems else "Dispatched"
+            return {"alert_status": "Dispatched", "execution_status": f"{qualifier} ({mode}, unconfirmed)",
+                    "simulated": simulated}
         if containment_sim:
             status = f"Partial ({mode}, simulated)" if problems else f"Simulated ({mode})"
             return {"alert_status": "Simulated", "execution_status": status, "simulated": True}
         return {"alert_status": "Triaged", "execution_status": f"No Containment ({mode})", "simulated": simulated}
-    if problems:
+    if problems or dispatched:
         return {"alert_status": "Contained", "execution_status": f"Partial ({mode}{suffix})", "simulated": simulated}
     return {"alert_status": "Contained", "execution_status": f"Completed ({mode}{suffix})", "simulated": simulated}
 
@@ -648,9 +655,7 @@ def _finish_run(
 
     # MTTR is counted once, by the run that actually performed a new live containment; a re-approval that only
     # reuses earlier successes (or changed nothing) must not add another sample.
-    new_live_containment = any(
-        r.connector in CONTAINMENT_CONNECTORS and is_live_success(r.status, r.execution_mode) for r in run["records"]
-    )
+    new_live_containment = any(is_confirmed_containment(r) for r in run["records"])
     mttr = elapsed_seconds_since(alert.created_at) if alert.status == "Contained" and new_live_containment else 0.0
     execution = _upsert_execution(db, alert, playbook, outcome["execution_status"], mttr, lease_id=lease_id)
     pdf_path = generate_and_save_report(db, alert)
@@ -812,6 +817,7 @@ def approve_and_contain_alert(
         f"Playbook '{playbook.name}' executed for Alert #{alert_id} after approval by {approved_by}: "
         f"{result['execution_status']}."
         + (" Only simulated actions ran: the alert is NOT contained." if result["status"] == "Simulated" else "")
+        + (" Endpoint execution is unconfirmed." if result["status"] == "Dispatched" else "")
     )
     return result
 
@@ -869,7 +875,8 @@ def build_triage_summary(db: Session, alert: Alert, iocs: List[Any], playbook: O
     if actions:
         modes: Dict[str, int] = {}
         for action in actions:
-            modes[action.execution_mode or "n/a"] = modes.get(action.execution_mode or "n/a", 0) + 1
+            mode = "dispatched, unconfirmed" if action.status == "Dispatched" else action.execution_mode or "n/a"
+            modes[mode] = modes.get(mode, 0) + 1
         parts.append(
             f"{len(actions)} response action record(s): "
             + ", ".join(f"{n} {m}" for m, n in sorted(modes.items())) + "."

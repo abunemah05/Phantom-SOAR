@@ -122,7 +122,7 @@ def test_wazuh_isolate_authenticates_then_sends_active_response(settings, http):
 
     result = edr_client.isolate_endpoint("srv-prod-db01", agent_id="004", alert_context={"phantom_alert_id": 7})
 
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     assert result["execution_mode"] == "live"
     assert result["details"]["affected_agents"] == ["004"]
     auth_call, ar_call = calls
@@ -141,7 +141,7 @@ def test_wazuh_block_ip_uses_firewall_drop(settings, http):
 
     result = firewall_client.block_ip("198.51.100.45", agent_id="010", duration_hours=48)
 
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     body = json.loads(calls[1].content)
     assert body["command"] == "!phantom-block-ip"
     assert body["arguments"] == ["198.51.100.45", "48", "inbound"]
@@ -154,7 +154,7 @@ def test_wazuh_terminate_process_passes_process_arguments(settings, http):
     settings.update(WAZUH)
     calls = http(_wazuh_handler())
     result = edr_client.terminate_process("lockbit3_encryptor.exe", agent_id="004", pid=4242)
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     body = json.loads(calls[1].content)
     assert body["command"] == "!phantom-kill-process"
     assert body["arguments"] == ["lockbit3_encryptor.exe", "4242"]

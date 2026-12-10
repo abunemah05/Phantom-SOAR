@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from backend import integration_config
-from backend.crud import create_alert, create_ioc_artifact
-from backend.engine import actions
+from backend.crud import create_alert, create_ioc_artifact, create_playbook
+from backend.engine import actions, runner
 from backend.engine.actions import (
     ACTION_CATALOG,
     execute_action,
@@ -263,7 +263,7 @@ def test_execute_action_live_uses_alert_agent_id(settings, db, alert, monkeypatc
     monkeypatch.setattr(connector_base, "http_client", lambda verify=True: httpx.Client(transport=transport))
 
     record = execute_action(db, alert, "isolate_endpoint", "srv-prod-db01")
-    assert record.status == "Success" and record.execution_mode == "live"
+    assert record.status == "Dispatched" and record.execution_mode == "live"
     assert calls[1].url.params["agents_list"] == "004"
     assert json.loads(calls[1].content)["alert"]["data"]["phantom_alert_id"] == alert.alert_id
 
@@ -339,3 +339,73 @@ def test_simulation_mode_never_contacts_a_configured_connector(settings, db, ale
     assert record.status == "Simulated" and record.execution_mode == "simulated"
     assert calls == []
     assert "simulation mode is ON" in json.dumps(record.details)
+
+
+def _isolation_playbook(db):
+    return create_playbook(db, {
+        "name": "Approval mode regression",
+        "execution_mode": "HITL",
+        "target_threat": "Approval mode regression",
+        "workflow_logic": {"steps": [{"action": "isolate_endpoint"}]},
+    })
+
+
+def test_stale_simulation_alert_approval_cannot_dispatch(client, admin_headers, db, alert, settings, monkeypatch):
+    playbook = _isolation_playbook(db)
+    monkeypatch.setattr(actions.edr_client, "isolate_endpoint", lambda *a, **kw: pytest.fail("live call"))
+    settings["simulation_mode"] = "false"
+    response = client.post(f"/api/alerts/{alert.alert_id}/approve", headers=admin_headers, params={
+        "playbook_id": playbook.playbook_id, "expected_simulation_mode": True,
+    })
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "execution_mode_changed"
+    db.refresh(alert)
+    assert alert.status == "Triaged"
+    assert alert.containment_actions == []
+
+
+def test_simulation_approval_stays_simulated_when_mode_changes_during_run(
+    client, admin_headers, db, alert, settings, monkeypatch,
+):
+    playbook = _isolation_playbook(db)
+    original = runner.run_playbook_steps
+
+    def switch_mode(*args, **kwargs):
+        settings["simulation_mode"] = "false"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "run_playbook_steps", switch_mode)
+    monkeypatch.setattr(actions.edr_client, "isolate_endpoint", lambda *a, **kw: pytest.fail("live call"))
+    response = client.post(f"/api/alerts/{alert.alert_id}/approve", headers=admin_headers, params={
+        "playbook_id": playbook.playbook_id, "expected_simulation_mode": True,
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "Simulated"
+    assert [a["status"] for a in response.json()["data"]["actions"]] == ["Simulated"]
+    assert not integration_config.is_simulation_mode()
+
+
+def test_wazuh_dispatch_is_not_containment(client, admin_headers, db, alert, settings, monkeypatch):
+    settings.update(simulation_mode="false", siem_manager_url="https://wazuh.test:55000",
+                    siem_user="u", siem_password="p")
+    playbook = _isolation_playbook(db)
+
+    def handler(request):
+        if request.url.path.endswith("/authenticate"):
+            return httpx.Response(200, json={"data": {"token": "mock-token"}})
+        assert request.url.path == "/active-response"
+        return httpx.Response(200, json={"data": {"affected_items": ["004"], "failed_items": []}})
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(connector_base, "http_client", lambda verify=True: httpx.Client(transport=transport))
+    response = client.post(f"/api/alerts/{alert.alert_id}/approve", headers=admin_headers, params={
+        "playbook_id": playbook.playbook_id, "expected_simulation_mode": False,
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == result["alert_status"] == "Dispatched"
+    assert result["data"]["mttr_seconds"] is None
+    db.refresh(alert)
+    report = runner.build_report_payload(db, alert)
+    assert report["status"] == "Dispatched" and report["mttr_seconds"] is None
+    assert [a["status"] for a in report["containment_actions"]] == ["Dispatched"]

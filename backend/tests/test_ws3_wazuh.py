@@ -87,7 +87,7 @@ class Wazuh:
 def test_ar_request_shape_uses_bang_prefix_and_agents_list(settings, monkeypatch):
     fake = Wazuh(monkeypatch)
     result = edr_client.terminate_process("evil.exe", agent_id="004", pid=4242)
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     req = fake.ar_requests[0]
     assert req.method == "PUT" and req.url.params["agents_list"] == "004"
     body = json.loads(req.content)
@@ -110,7 +110,7 @@ def test_windows_agents_get_cmd_suffix_in_separate_request(settings, monkeypatch
     fake = Wazuh(monkeypatch, affected=("007",))
     result = edr_client.isolate_endpoint("win-host", agent_id="007")
     assert json.loads(fake.ar_requests[0].content)["command"] == "!phantom-isolate-host.cmd"
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     edr_client.isolate_endpoint("lin-host", agent_id="004")
     assert json.loads(fake.ar_requests[1].content)["command"] == "!phantom-isolate-host"
 
@@ -148,7 +148,7 @@ ALL_ACTIONS = [
 def test_every_action_body_matches_the_documented_schema_without_custom(settings, monkeypatch, name, call):
     import re
     fake = Wazuh(monkeypatch)
-    assert call()["status"] == "Success"
+    assert call()["status"] == "Dispatched"
     req = fake.ar_requests[0]
     body = json.loads(req.content)
     assert set(body) == DOCUMENTED_BODY_KEYS
@@ -226,7 +226,7 @@ def test_401_triggers_one_relogin_and_resend(settings, monkeypatch):
     edr_client.isolate_endpoint("h", agent_id="004")
     fake.revoked.add(make_jwt(NOW + 900 + 1))  # server-side revocation of the cached token
     result = edr_client.isolate_endpoint("h", agent_id="004")
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     assert fake.logins == 2
     assert len(fake.ar_requests) == 3  # ok, 401, ok
 
@@ -308,7 +308,7 @@ def test_verify_disabled_warns_loudly_and_is_reported(settings, monkeypatch, cap
     with caplog.at_level(logging.WARNING):
         result = edr_client.isolate_endpoint("h", agent_id="004")
     assert fake.verify_args == [False]
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     assert result["details"]["tls_verified"] is False
     assert any(r.levelno == logging.WARNING and "VERIFICATION IS DISABLED" in r.getMessage() for r in caplog.records)
 
@@ -340,14 +340,14 @@ def test_transient_503_on_login_path_is_retried_and_counted(settings, monkeypatc
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(connector_base, "http_client", lambda verify=True: httpx.Client(transport=transport))
     result = edr_client.isolate_endpoint("h", agent_id="004")
-    assert result["status"] == "Success"
+    assert result["status"] == "Dispatched"
     assert result["details"]["attempts"] == 3  # 2 login attempts + 1 active-response call
 
 
 def test_ar_503_with_retry_after_is_retried_but_read_timeout_is_not(settings, monkeypatch):
     fake = Wazuh(monkeypatch, ar_statuses=[503, 200])
     result = edr_client.isolate_endpoint("h", agent_id="004")
-    assert result["status"] == "Success" and len(fake.ar_requests) == 2
+    assert result["status"] == "Dispatched" and len(fake.ar_requests) == 2
 
     edr.clear_token_cache()
     seen = []

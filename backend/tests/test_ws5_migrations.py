@@ -228,16 +228,17 @@ def test_system_config_uniqueness_is_enforced_after_migration(tmp_path):
 # --------------------------------------------------------------------------------------------
 
 def test_concurrent_processes_do_not_race(tmp_path):
-    db = tmp_path / "race.db"
+    database_url = f"sqlite:///{(tmp_path / 'race.db').as_posix()}"
     script = textwrap.dedent(f"""
         import os, sys
         os.environ["PHANTOM_ENV"] = "test"
         os.environ["REPORTS_DIR"] = {str(tmp_path / 'reports')!r}
-        os.environ["DATABASE_URL"] = "sqlite:///{db}"
+        os.environ["DATABASE_URL"] = {database_url!r}
         from backend import db_migrate
         from backend.database import make_engine
-        db_migrate.run_migrations(make_engine("sqlite:///{db}"))
-        print("ok", db_migrate.current_revision(make_engine("sqlite:///{db}")))
+        engine = make_engine(os.environ["DATABASE_URL"])
+        db_migrate.run_migrations(engine)
+        print("ok", db_migrate.current_revision(engine))
     """)
     env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
     procs = [subprocess.Popen([PYTHON, "-c", script], cwd=REPO_ROOT, env=env,
@@ -246,7 +247,7 @@ def test_concurrent_processes_do_not_race(tmp_path):
     for out, err, code in results:
         assert code == 0, err
         assert out.strip().startswith("ok ")
-    engine = make_engine(f"sqlite:///{db}")
+    engine = make_engine(database_url)
     assert db_migrate.current_revision(engine) == db_migrate.head_revision()
     assert _drift(engine) == []
 
@@ -429,3 +430,42 @@ def test_postgres_concurrent_processes_do_not_race(pg_engine):
         assert p.returncode == 0, err
         assert out.strip().startswith("ok ")
     assert db_migrate.current_revision(pg_engine) == db_migrate.head_revision()
+
+
+def test_legacy_wazuh_acknowledgment_is_reclassified(tmp_path):
+    from alembic import command
+    from sqlalchemy.orm import Session
+
+    from backend.models import AgentProposal, Alert, ContainmentAction, PlaybookExecution
+
+    engine = _sqlite_engine(tmp_path)
+    with engine.begin() as connection:
+        cfg = db_migrate.build_config()
+        cfg.attributes["connection"] = connection
+        command.upgrade(cfg, "0003")
+
+    with Session(engine) as db:
+        alert = Alert(rule_id="dispatch", source="Wazuh", severity="High", status="Contained")
+        db.add(alert)
+        db.flush()
+        alert_id = alert.alert_id
+        action = ContainmentAction(
+            alert_id=alert_id, action_type="isolate_endpoint", status="Success", connector="edr",
+            execution_mode="live", details={"status": "Success", "details": {"delivery": "queued_by_manager"}},
+        )
+        db.add(action)
+        db.flush()
+        action_id = action.action_id
+        db.add(AgentProposal(alert_id=alert_id, agent_name="test", verdict="malicious",
+                             execution_results=[action.to_dict()]))
+        db.add(PlaybookExecution(alert_id=alert_id, status="Completed (HITL)", mttr_seconds=60))
+        db.commit()
+
+    db_migrate.run_migrations(engine)
+
+    with Session(engine) as db:
+        assert db.get(Alert, alert_id).status == "Dispatched"
+        action = db.get(ContainmentAction, action_id)
+        assert action.status == action.details["status"] == "Dispatched"
+        assert db.query(AgentProposal).one().execution_results[0]["status"] == "Dispatched"
+        assert db.query(PlaybookExecution).one().mttr_seconds == 0

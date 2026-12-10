@@ -707,3 +707,20 @@ def test_auto_triage_still_goes_through_policy_and_recommend_only(db, ai_cfg, fa
     alert = new_alert(db)
     result = ai_triage.auto_triage_alert(alert.alert_id)
     assert result["proposal_status"] == "pending_approval" and actions_for(db, alert.alert_id) == []
+
+
+def test_stale_simulation_proposal_approval_stays_pending(
+    client, admin_h, analyst_h, db, ai_cfg, fake_openrouter, monkeypatch,
+):
+    alert = new_alert(db)
+    proposal = triage(client, admin_h, alert.alert_id).json()
+    proposal_id = proposal["proposal_id"]
+    ai_cfg["simulation_mode"] = "false"
+    monkeypatch.setattr(ai_triage, "execute_action", lambda *a, **kw: pytest.fail("action ran"))
+
+    response = approve(client, analyst_h, proposal_id, expected_simulation_mode=True)
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "execution_mode_changed"
+    assert proposal_row(db, proposal_id).status == "pending_approval"
+    assert actions_for(db, alert.alert_id) == []

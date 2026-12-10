@@ -488,6 +488,7 @@ export interface DashboardMetrics {
   /** Actions that ran live or simulated; live_actions / simulated_actions split them. */
   automated_actions: number;
   live_actions?: number;
+  dispatched_actions?: number;
   simulated_actions?: number;
   blocked_actions?: number;
   failed_actions?: number;

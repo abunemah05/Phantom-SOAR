@@ -33,6 +33,11 @@ const ALERT_STATUS: Record<string, BadgeMeta> = {
     className: "bg-emerald-500/10 text-emerald-400 border-emerald-500/30",
     hint: "Response actions were executed against real systems.",
   },
+  dispatched: {
+    label: "Dispatched",
+    className: "bg-amber-500/10 text-amber-400 border-amber-500/30",
+    hint: "Wazuh accepted the command. Endpoint execution is unconfirmed.",
+  },
   simulated: {
     label: "Simulated — not contained",
     className: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/40 border-dashed",
@@ -74,6 +79,7 @@ export const ALERT_STATUS_FILTERS: Array<{ value: string; label: string }> = [
   { value: "Processing", label: "Processing" },
   { value: "Triaged", label: "Triaged" },
   { value: "Contained", label: "Contained" },
+  { value: "Dispatched", label: "Dispatched" },
   { value: "Simulated", label: "Simulated" },
   { value: "Monitoring", label: "Monitoring" },
   { value: "Resolved", label: "Resolved" },
