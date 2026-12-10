@@ -2,7 +2,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
 import json
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc
+from sqlalchemy import and_, desc, func, or_
 
 from backend.models import (
     Alert,
@@ -33,6 +33,8 @@ def create_ioc_artifact(
     verdict: str = "Unknown",
     enrichment_status: str = "pending",
     tip_results: Optional[Dict[str, Any]] = None,
+    *,
+    commit: bool = True,
 ) -> IocArtifact:
     db_artifact = IocArtifact(
         alert_id=alert_id,
@@ -45,8 +47,9 @@ def create_ioc_artifact(
         created_at=utc_now()
     )
     db.add(db_artifact)
-    db.commit()
-    db.refresh(db_artifact)
+    if commit:
+        db.commit()
+        db.refresh(db_artifact)
     return db_artifact
 
 
@@ -60,7 +63,8 @@ def get_alerts(
     skip: int = 0,
     limit: int = 100,
     severity: Optional[str] = None,
-    status: Optional[str] = None
+    status: Optional[str] = None,
+    before: Optional[Alert] = None,
 ) -> List[Alert]:
     query = db.query(Alert)
     if severity and severity.upper() != "ALL":
@@ -72,9 +76,14 @@ def get_alerts(
             query = query.filter(Alert.status.in_(["Triaged", "New"]))
         else:
             query = query.filter(Alert.status.ilike(status))
-    return query.order_by(desc(Alert.created_at)).offset(skip).limit(limit).all()
+    if before is not None:
+        query = query.filter(or_(
+            Alert.created_at < before.created_at,
+            and_(Alert.created_at == before.created_at, Alert.alert_id < before.alert_id),
+        ))
+    return query.order_by(desc(Alert.created_at), desc(Alert.alert_id)).offset(skip).limit(limit).all()
 
-def create_alert(db: Session, alert_data: Any) -> Alert:
+def create_alert(db: Session, alert_data: Any, *, commit: bool = True) -> Alert:
     if isinstance(alert_data, AlertCreate):
         payload_dict = alert_data.raw_payload or {}
         db_alert = Alert(
@@ -92,14 +101,18 @@ def create_alert(db: Session, alert_data: Any) -> Alert:
             severity=alert_data.get("severity", "Medium"),
             status=alert_data.get("status", "New"),
             raw_payload=alert_data.get("raw_payload", {}),
+            ingest_sender=alert_data.get("ingest_sender"),
             created_at=alert_data.get("created_at", utc_now())
         )
     else:
         raise ValueError("Invalid alert data format")
     
     db.add(db_alert)
-    db.commit()
-    db.refresh(db_alert)
+    if commit:
+        db.commit()
+        db.refresh(db_alert)
+    else:
+        db.flush()
     return db_alert
 
 def update_alert_status(db: Session, alert_id: int, status: str) -> Optional[Alert]:

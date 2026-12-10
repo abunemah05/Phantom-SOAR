@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
 from fastapi.responses import FileResponse
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from backend import integration_config
@@ -238,23 +239,41 @@ def purge_all_alerts(
 def list_alerts(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
+    before_id: Optional[int] = Query(None, ge=1, description="Return alerts older than this cursor alert"),
     severity: Optional[str] = None,
     status: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """List and filter alerts by severity and status."""
-    alerts = get_alerts(db, skip=skip, limit=limit, severity=severity, status=status)
+    if before_id is not None and skip:
+        raise HTTPException(status_code=422, detail="Use either before_id or skip.")
+    before = get_alert(db, before_id) if before_id is not None else None
+    if before_id is not None and before is None:
+        raise HTTPException(status_code=409, detail={
+            "code": "alert_cursor_expired",
+            "message": "The alert queue changed. Refresh the queue and try again.",
+        })
+    alerts = get_alerts(db, skip=skip, limit=limit, severity=severity, status=status, before=before)
+    if not alerts:
+        return []
+    summaries = {
+        alert_id: (count, max_score, malicious_count)
+        for alert_id, count, max_score, malicious_count in db.query(
+            IocArtifact.alert_id,
+            func.count(IocArtifact.artifact_id),
+            func.max(IocArtifact.threat_score),
+            func.sum(case((IocArtifact.verdict == "Malicious", 1), else_=0)),
+        ).filter(IocArtifact.alert_id.in_([alert.alert_id for alert in alerts])).group_by(IocArtifact.alert_id)
+    }
     result = []
     for alert in alerts:
-        iocs = get_ioc_artifacts_by_alert(db, alert.alert_id)
         data = alert.to_dict()
         if is_read_only(current_user):
             data["raw_payload"] = mask_sensitive(data.get("raw_payload"))
             data["rule_id"] = mask_sensitive(data.get("rule_id"))
-        data["ioc_count"] = len(iocs)
-        data["max_threat_score"] = max([i.threat_score for i in iocs], default=0)
-        data["malicious_ioc_count"] = sum(1 for i in iocs if i.verdict == "Malicious")
+        count, max_score, malicious_count = summaries.get(alert.alert_id, (0, 0, 0))
+        data.update(ioc_count=count, max_threat_score=max_score, malicious_ioc_count=malicious_count)
         result.append(data)
     return result
 
@@ -288,6 +307,7 @@ def get_alert_detail(
         "alert_id": alert.alert_id,
         "rule_id": mask_for(current_user, alert.rule_id),
         "source": alert.source,
+        "ingest_sender": mask_for(current_user, alert.ingest_sender),
         "severity": alert.severity,
         "status": alert.status,
         "analyst_decision": alert.analyst_decision,

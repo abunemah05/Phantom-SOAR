@@ -5,7 +5,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, RefreshCw, Search, ShieldAlert } from "lucide-react";
 import { Alert } from "@/lib/types";
 import { api } from "@/lib/api";
-import { describeError } from "@/lib/errors";
+import { alertSummaryLine } from "@/lib/alertPayload";
+import { ApiError, describeError } from "@/lib/errors";
+import { ALERT_PAGE_SIZE, readAlertWindow } from "@/lib/alertQueue";
 import { formatDateTime } from "@/lib/format";
 import { ALERT_STATUS_FILTERS } from "@/lib/status";
 import { usePolling } from "@/hooks/usePolling";
@@ -13,7 +15,6 @@ import InvestigateModal from "@/components/InvestigateModal";
 import { EmptyState, ErrorState, LoadingState, StaleBanner } from "@/components/StateViews";
 import { AlertStatusBadge, SeverityBadge } from "@/components/StatusBadges";
 
-const PAGE_SIZE = 50;
 const SEVERITIES = ["ALL", "Critical", "High", "Medium", "Low"];
 
 /** The dashboard links here with ?status=unresolved or ?status=review; both are filters the backend understands. */
@@ -41,7 +42,8 @@ function AlertsContent() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const request = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const loadedAlerts = useRef<Alert[]>([]);
 
   useEffect(() => {
     setStatus(normaliseStatusParam(paramStatus));
@@ -49,53 +51,84 @@ function AlertsContent() {
 
   const query = useMemo(() => ({ status: status === "ALL" ? undefined : status, severity: severity === "ALL" ? undefined : severity }), [status, severity]);
 
-  /** (Re)load the first page. Pages already appended with "Load more" are kept, de-duplicated by alert id. */
+  const readPage = useCallback(
+    (signal: AbortSignal, limit: number, beforeId?: number) =>
+      api.getAlerts({ ...query, limit, beforeId }, signal),
+    [query],
+  );
+
   const loadFirst = useCallback(
     async (showSpinner: boolean, keepRest: boolean) => {
-      const id = ++request.current;
-      if (showSpinner) setLoading(true);
+      if (request.current && !showSpinner) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      if (showSpinner) {
+        setLoading(true);
+        setLoadingMore(false);
+      }
       try {
-        const page = await api.getAlerts({ ...query, skip: 0, limit: PAGE_SIZE });
-        if (id !== request.current) return;
-        setAlerts((previous) => {
-          if (!keepRest) return page;
-          const ids = new Set(page.map((a) => a.alert_id));
-          const tail = previous.slice(PAGE_SIZE).filter((a) => !ids.has(a.alert_id));
-          return [...page, ...tail];
-        });
-        if (!keepRest) setHasMore(page.length === PAGE_SIZE);
+        const next = await readAlertWindow(
+          (limit, beforeId) => readPage(controller.signal, limit, beforeId),
+          keepRest ? loadedAlerts.current : [],
+        );
+        if (controller.signal.aborted) return;
+        loadedAlerts.current = next.alerts;
+        setAlerts(next.alerts);
+        setHasMore(next.hasMore);
         setError(null);
       } catch (err) {
-        if (id !== request.current) return;
-        setError(describeError(err, "Could not load alerts."));
+        if (!controller.signal.aborted) setError(describeError(err, "Could not load alerts."));
       } finally {
-        if (id === request.current) setLoading(false);
+        if (request.current === controller) {
+          request.current = null;
+          setLoading(false);
+        }
       }
     },
-    [query]
+    [readPage],
   );
 
   useEffect(() => {
+    loadedAlerts.current = [];
+    setAlerts([]);
+    setHasMore(false);
+    setError(null);
     void loadFirst(true, false);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
   }, [loadFirst]);
 
-  usePolling(() => void loadFirst(false, true), 20_000, true);
+  usePolling(() => void loadFirst(false, true), 20_000);
 
   const loadMore = async () => {
+    const beforeId = loadedAlerts.current.at(-1)?.alert_id;
+    if (request.current || beforeId === undefined) return;
+    const controller = new AbortController();
+    request.current = controller;
     setLoadingMore(true);
+    let refresh = false;
     try {
-      const page = await api.getAlerts({ ...query, skip: alerts.length, limit: PAGE_SIZE });
-      setAlerts((previous) => {
-        const ids = new Set(previous.map((a) => a.alert_id));
-        return [...previous, ...page.filter((a) => !ids.has(a.alert_id))];
-      });
-      setHasMore(page.length === PAGE_SIZE);
+      const page = await readPage(controller.signal, ALERT_PAGE_SIZE + 1, beforeId);
+      if (controller.signal.aborted) return;
+      loadedAlerts.current = [...loadedAlerts.current, ...page.slice(0, ALERT_PAGE_SIZE)];
+      setAlerts(loadedAlerts.current);
+      setHasMore(page.length > ALERT_PAGE_SIZE);
       setError(null);
     } catch (err) {
-      setError(describeError(err, "Could not load more alerts."));
+      if (!controller.signal.aborted) {
+        refresh = err instanceof ApiError && err.code === "alert_cursor_expired";
+        if (!refresh) setError(describeError(err, "Could not load more alerts."));
+      }
     } finally {
-      setLoadingMore(false);
+      if (request.current === controller) {
+        request.current = null;
+        setLoadingMore(false);
+      }
     }
+    if (refresh) await loadFirst(false, true);
   };
 
   const visible = useMemo(() => {
@@ -230,7 +263,7 @@ function AlertsContent() {
                         <td className="py-4 px-4 max-w-md">
                           <div className="font-bold text-white tracking-wide truncate">{alert.rule_id}</div>
                           <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                            {alert.raw_payload?.rule?.description || alert.raw_payload?.full_log || alert.source}
+                            {alertSummaryLine(alert.raw_payload, alert.source)}
                           </div>
                         </td>
                         <td className="py-4 px-4"><SeverityBadge severity={alert.severity} /></td>

@@ -133,10 +133,12 @@ def _alert_signal_text(alert: Alert) -> str:
     """Text from the sender's rule / detection fields: a strong signal for playbook selection."""
     raw = alert.raw_payload or {}
     rule = _rule(alert)
-    parts = [alert.rule_id or "", str(rule.get("description") or "")]
+    parts = [alert.rule_id or ""]
+    if isinstance(rule.get("description"), str):
+        parts.append(rule["description"])
     groups = rule.get("groups")
     if isinstance(groups, list):
-        parts.extend(str(g) for g in groups)
+        parts.extend(group for group in groups if isinstance(group, str))
     for key in ("title", "description", "threat_name", "detection_name", "mitre_tactic", "category"):
         if isinstance(raw.get(key), str):
             parts.append(raw[key])

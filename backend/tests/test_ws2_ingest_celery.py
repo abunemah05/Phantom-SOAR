@@ -71,12 +71,30 @@ def test_iocs_beyond_the_cap_are_counted_and_logged(db):
 # --- fast path and dispatch ------------------------------------------------------------
 
 def test_fast_path_saves_pending_iocs_and_queues_instead_of_enriching(db, monkeypatch):
+    from backend.database import SessionLocal
+    from backend.models import Alert, IocArtifact, SystemLog
+
     queued: List[Any] = []
-    monkeypatch.setattr(ingest, "_enqueue", lambda task, args, countdown=None: queued.append((task.name, args)) or True)
+
+    def enqueue(task, args, countdown=None):
+        (alert_id,) = args
+        with SessionLocal() as worker_db:
+            assert worker_db.get(Alert, alert_id).ingest_sender == "test-ingest-sender"
+            assert worker_db.query(IocArtifact).filter_by(alert_id=alert_id).one().value == LAB_BAD_IP
+            received = worker_db.query(SystemLog).filter(
+                SystemLog.message.contains(f"Alert #{alert_id}, severity"),
+            ).one()
+            assert received.details["ingest_sender"] == "test-ingest-sender"
+        queued.append((task.name, args))
+        return True
+
+    monkeypatch.setattr(ingest, "_enqueue", enqueue)
     monkeypatch.setattr(ingest, "enrich_and_process_alert", lambda a: pytest.fail("must not run inline when queued"))
     monkeypatch.setattr(tip.tip_client, "enrich_ioc", lambda *a, **k: pytest.fail("no TIP call on the webhook path"))
 
-    result = ingest.ingest_alert_with_details(db, _payload(level=3, srcip=LAB_BAD_IP), "wazuh")
+    result = ingest.ingest_alert_with_details(
+        db, _payload(level=3, srcip=LAB_BAD_IP), "wazuh", ingest_sender="test-ingest-sender",
+    )
 
     assert result.processing == "celery" and result.celery_dispatched and result.enrichment_pending
     assert queued == [("tasks.enrich_and_process_alert", [result.alert.alert_id])]
@@ -84,6 +102,27 @@ def test_fast_path_saves_pending_iocs_and_queues_instead_of_enriching(db, monkey
     assert result.escalated_from is None
     art = result.artifacts[0]
     assert art["value"] == LAB_BAD_IP and art["verdict"] == "Unknown" and art["enrichment_status"] == "pending"
+
+
+def test_ingest_rolls_back_alert_iocs_and_log_when_save_fails(db, monkeypatch):
+    from sqlalchemy import event
+
+    from backend.models import Alert, IocArtifact, SystemLog
+
+    before = [db.query(model).count() for model in (Alert, IocArtifact, SystemLog)]
+    monkeypatch.setattr(ingest, "dispatch_alert_processing", lambda _: pytest.fail("Uncommitted alert was dispatched"))
+
+    def fail_ioc_write(mapper, connection, artifact):
+        raise RuntimeError("simulated IOC write failure")
+
+    event.listen(IocArtifact, "before_insert", fail_ioc_write)
+    try:
+        with pytest.raises(RuntimeError, match="simulated IOC write failure"):
+            ingest.ingest_alert_with_details(db, _payload(srcip=LAB_BAD_IP), "wazuh")
+    finally:
+        event.remove(IocArtifact, "before_insert", fail_ioc_write)
+
+    assert [db.query(model).count() for model in (Alert, IocArtifact, SystemLog)] == before
 
 
 def test_inline_fallback_enriches_escalates_once_and_processes(db, monkeypatch):

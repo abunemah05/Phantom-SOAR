@@ -445,10 +445,11 @@ def test_legacy_wazuh_acknowledgment_is_reclassified(tmp_path):
         command.upgrade(cfg, "0003")
 
     with Session(engine) as db:
-        alert = Alert(rule_id="dispatch", source="Wazuh", severity="High", status="Contained")
-        db.add(alert)
-        db.flush()
-        alert_id = alert.alert_id
+        legacy_alerts = sa.Table("alerts", sa.MetaData(), autoload_with=db.connection())
+        inserted = db.execute(legacy_alerts.insert().values(
+            rule_id="dispatch", source="Wazuh", severity="High", status="Contained", created_at=sa.func.now(),
+        ))
+        alert_id = inserted.inserted_primary_key[0]
         action = ContainmentAction(
             alert_id=alert_id, action_type="isolate_endpoint", status="Success", connector="edr",
             execution_mode="live", details={"status": "Success", "details": {"delivery": "queued_by_manager"}},
@@ -464,7 +465,9 @@ def test_legacy_wazuh_acknowledgment_is_reclassified(tmp_path):
     db_migrate.run_migrations(engine)
 
     with Session(engine) as db:
-        assert db.get(Alert, alert_id).status == "Dispatched"
+        alert = db.get(Alert, alert_id)
+        assert alert.status == "Dispatched"
+        assert alert.ingest_sender is None
         action = db.get(ContainmentAction, action_id)
         assert action.status == action.details["status"] == "Dispatched"
         assert db.query(AgentProposal).one().execution_results[0]["status"] == "Dispatched"

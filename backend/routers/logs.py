@@ -26,7 +26,9 @@ def record_log(
     message: str,
     target: Optional[str] = None,
     details: Optional[Dict[str, Any]] = None,
-    created_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None,
+    *,
+    commit: bool = True,
 ) -> SystemLog:
     """Persist a system / audit log event."""
     log_entry = SystemLog(
@@ -38,8 +40,9 @@ def record_log(
         created_at=created_at or get_naive_utc()
     )
     db.add(log_entry)
-    db.commit()
-    db.refresh(log_entry)
+    if commit:
+        db.commit()
+        db.refresh(log_entry)
     return log_entry
 
 

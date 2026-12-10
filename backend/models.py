@@ -80,6 +80,7 @@ class Alert(Base):
     severity = Column(String(20), index=True, nullable=False)  # Critical, High, Medium, Low
     status = Column(String(20), index=True, default="New", nullable=False)  # New, Triaged, Contained, Resolved, Closed, Monitoring
     raw_payload = Column(JSON, nullable=True)
+    ingest_sender = Column(String(100), nullable=True)
     analyst_decision = Column(String(100), nullable=True)  # "Kept as Benign / Monitoring", "Escalated & Contained", etc.
 
     # RBAC & Analyst Assignment Tracking
