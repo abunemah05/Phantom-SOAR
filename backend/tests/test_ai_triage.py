@@ -6,9 +6,10 @@ import httpx
 import pytest
 
 from backend import celery_app as celery_module
+from backend.crud import create_ioc_artifact
 from backend.engine import ai_triage, ingest
 from backend.engine import actions as actions_module
-from backend.integrations import connector_base, llm
+from backend.integrations import connector_base, llm, tip
 from backend.models import AgentProposal, ContainmentAction, IocArtifact
 from backend.tests.ai_helpers import (  # noqa: F401  (fixtures are used by name)
     ALERT_PAYLOAD, FAKE_KEY, _fresh_ai_budget, ai_cfg, all_logs, completion, db, fake_openrouter, new_alert, valid_reply,
@@ -214,6 +215,71 @@ def test_model_context_distinguishes_inconclusive_reputation_from_a_zero_score(d
     assert [(p["verdict"], p["threat_score"]) for p in evidence["providers"]] == [
         ("Inconclusive", None), ("Clean", 0),
     ]
+
+
+@pytest.mark.parametrize("log_fields, structured_data, expected_checks, response_verdict", [
+    (
+        "clamav_exit=0 file_mode=600 policy=owner-only tls_hostname_match=yes", {},
+        ("no_detection", "compliant", "match"), "benign",
+    ),
+    (
+        "clamav_exit=1 file_mode=640 policy=owner-only tls_hostname_match=no", {},
+        ("detection", "violation", "mismatch"), "suspicious",
+    ),
+    (
+        "clamav_exit=2 file_mode=600 policy=owner-only tls_hostname_match=yes",
+        {"file_mode": 644, "tls_hostname_match": False},
+        ("scan_error", "inconclusive", "inconclusive"), "unknown",
+    ),
+])
+def test_triage_combines_endpoint_checks_with_inconclusive_reputation(
+    client, admin_h, db, ai_cfg, fake_openrouter,
+    log_fields, structured_data, expected_checks, response_verdict,
+):
+    ai_cfg["simulation_mode"] = "false"
+    alert = new_alert(db, payload={
+        "rule": {"id": "101001", "description": "Endpoint configuration checks"},
+        "data": structured_data,
+        "full_log": f"{log_fields} signature_set=audit-canary",
+    }, iocs=False)
+    indicator = "ace0" * 16
+
+    def reputation_response(req):
+        assert req.url.host == "www.virustotal.com"
+        assert req.url.path == f"/api/v3/files/{indicator}"
+        return httpx.Response(200, json={"data": {"attributes": {"last_analysis_stats": {"undetected": 59}}}})
+
+    platform = tip.ThreatIntelligencePlatform(transport=httpx.MockTransport(reputation_response))
+    report = platform.enrich_ioc("HASH", indicator, settings=tip.TipSettings(virustotal_api_key="offline"))
+    create_ioc_artifact(
+        db, alert.alert_id, "HASH", indicator, threat_score=report["threat_score"],
+        verdict=report["verdict"], enrichment_status=report["enrichment_status"], tip_results=report,
+    )
+    fake_openrouter.reply = completion(valid_reply(
+        verdict=response_verdict, confidence=0.7, summary="Endpoint configuration review.",
+        reasoning="The endpoint checks and external reputation were evaluated separately.", actions=[],
+    ))
+
+    response = triage(client, admin_h, alert.alert_id)
+    assert response.status_code == 201, response.text
+    assert response.json()["verdict"] == response_verdict
+    assert actions_for(db, alert.alert_id) == []
+
+    messages = fake_openrouter.bodies()[0]["messages"]
+    assert messages[0]["content"] == ai_triage.SYSTEM_PROMPT
+    user_lines = messages[1]["content"].splitlines()
+    begin = next(i for i, line in enumerate(user_lines) if line.startswith("ALERT_DATA_BEGIN "))
+    end = next(i for i, line in enumerate(user_lines) if line.startswith("ALERT_DATA_END "))
+    context = json.loads("\n".join(user_lines[begin + 1:end]))
+    assert "raw_payload" not in context
+    assert "audit-canary" not in messages[1]["content"]
+    assert tuple(context[k] for k in (
+        "clamav_scan_result", "file_permission_result", "tls_hostname_result",
+    )) == expected_checks
+    evidence, = context["iocs"]
+    provider = next(p for p in evidence["providers"] if p["provider"] == "VirusTotal")
+    assert evidence["verdict"] == provider["verdict"] == "Inconclusive"
+    assert evidence["threat_score"] == 0 and provider["threat_score"] is None
 
 
 def test_prompt_is_fixed_and_alert_text_stays_inside_the_data_block(client, admin_h, db, ai_cfg, fake_openrouter):
