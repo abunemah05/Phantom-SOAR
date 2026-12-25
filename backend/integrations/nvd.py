@@ -46,12 +46,23 @@ def _now_iso() -> str:
 
 
 def _pick_metric(metrics: Dict[str, Any]) -> Tuple[Optional[str], Dict[str, Any]]:
-    """Prefer the NVD primary CVSS v3.1 metric, then v4.0, v3.0, v2."""
-    for key, version in (("cvssMetricV31", "3.1"), ("cvssMetricV40", "4.0"), ("cvssMetricV30", "3.0"), ("cvssMetricV2", "2.0")):
-        entries = metrics.get(key) or []
-        if entries:
-            primary = next((m for m in entries if m.get("type") == "Primary"), entries[0])
+    """Choose one authoritative CVSS metric deterministically.
+
+    Prefer an NVD ``Primary`` metric before any secondary/vendor metric, then use the
+    newest supported CVSS generation.  This prevents a secondary v4 score from being
+    mixed with a primary v3 score depending on response ordering.
+    """
+    versions = (("cvssMetricV40", "4.0"), ("cvssMetricV31", "3.1"),
+                ("cvssMetricV30", "3.0"), ("cvssMetricV2", "2.0"))
+    for key, version in versions:
+        entries = [m for m in (metrics.get(key) or []) if isinstance(m, dict)]
+        primary = next((m for m in entries if str(m.get("type", "")).lower() == "primary"), None)
+        if primary is not None:
             return version, primary
+    for key, version in versions:
+        entries = [m for m in (metrics.get(key) or []) if isinstance(m, dict)]
+        if entries:
+            return version, entries[0]
     return None, {}
 
 

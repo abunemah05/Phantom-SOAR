@@ -322,6 +322,8 @@ class AgentProposal(Base):
     proposed_actions = Column(JSON, nullable=True)  # [{"action", "target", "params"}]
     policy_evaluation = Column(JSON, nullable=True)  # per-action policy decision
     execution_results = Column(JSON, nullable=True)
+    # Native, measured/extracted assessment facts. Never supplied by the model as ground truth.
+    assessment_metadata = Column(JSON, nullable=True)
     status = Column(String(30), default="pending_approval", nullable=False, index=True)
     # pending_approval, auto_executed, partially_executed, approved, rejected, blocked, no_action
     decided_by = Column(String(50), nullable=True)
@@ -343,6 +345,7 @@ class AgentProposal(Base):
             "proposed_actions": self.proposed_actions or [],
             "policy_evaluation": self.policy_evaluation or [],
             "execution_results": self.execution_results or [],
+            "assessment_metadata": self.assessment_metadata or {},
             "status": self.status,
             "decided_by": self.decided_by,
             "decided_at": self.decided_at.isoformat() if self.decided_at else None,

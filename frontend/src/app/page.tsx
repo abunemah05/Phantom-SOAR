@@ -274,6 +274,8 @@ export default function DashboardPage() {
                 <span className="text-xs text-slate-400">
                   {agent.data.enabled ? (agent.data.configured ? "enabled" : "enabled, no API key") : "disabled"}
                   {agent.data.autonomy === "recommend_only" ? " · recommend only" : ""}
+                  {agent.data.model ? ` · ${agent.data.model}` : ""}
+                  {agent.data.provider_health ? ` · provider ${agent.data.provider_health}` : ""}
                 </span>
               </div>
               <span className={`text-xs font-bold ${agent.data.pending_proposals > 0 ? "text-amber-300" : "text-slate-500"}`}>

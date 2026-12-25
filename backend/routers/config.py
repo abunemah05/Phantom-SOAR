@@ -431,6 +431,7 @@ TEST_TIMEOUT = httpx.Timeout(6.0, connect=4.0)
 NOT_CONFIGURED = "Not Configured"
 CONNECTED = "Connected"
 AUTH_FAILED = "Auth failed"
+PERMISSION_DENIED = "Permission denied"
 UNREACHABLE = "Unreachable"
 ERROR = "Error"
 NOT_TESTED = "Configured (not tested to avoid posting)"
@@ -460,7 +461,8 @@ def _http_url(value: str) -> Optional[str]:
 
 
 def _result(service: str, status: str, health: str, message: str,
-            latency_ms: Optional[int] = None, http_status: Optional[int] = None) -> Dict[str, Any]:
+            latency_ms: Optional[int] = None, http_status: Optional[int] = None,
+            details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     category, display = SERVICES[service]
     return {
         "service": service,
@@ -472,18 +474,38 @@ def _result(service: str, status: str, health: str, message: str,
         "message": message,
         "latency_ms": latency_ms,
         "http_status": http_status,
+        "details": details or {},
         "tested_at": _now().isoformat(),
     }
 
 
+def _tls_failure(exc: httpx.HTTPError) -> Optional[str]:
+    """Return a safe TLS diagnosis without echoing URLs, credentials or certificate bodies."""
+    text = str(exc).lower()
+    if not any(token in text for token in ("certificate", "ssl", "tls")):
+        return None
+    if any(token in text for token in ("hostname", "doesn't match", "does not match", "ip address mismatch")):
+        return "TLS certificate hostname verification failed. Check that the configured hostname matches the certificate."
+    return "TLS certificate verification failed. Check the service certificate and configured CA bundle."
+
+
 def _probe(service: str, method: str, url: str, ok: Optional[Callable[[httpx.Response], Optional[bool]]] = None,
-           verify: Union[bool, str] = True, guarded: bool = False, **kwargs) -> Dict[str, Any]:
+           verify: Union[bool, str] = True, guarded: bool = False,
+           response_details: Optional[Callable[[httpx.Response], Dict[str, Any]]] = None,
+           **kwargs) -> Dict[str, Any]:
     """Make one read-only request and classify the outcome without guessing.
 
     `guarded` (used for any URL that did not come from the stored settings) connects only to public
     addresses, re-checked at connect time (backend/netguard.py).
     """
     display = SERVICES[service][1]
+    parsed = urlparse(url)
+    tls_details = {
+        "host": parsed.hostname,
+        "tls": parsed.scheme == "https",
+        "certificate_verification": "disabled" if verify is False else "enabled",
+        "hostname_verification": bool(parsed.scheme == "https" and verify is not False),
+    }
     start = time.monotonic()
     try:
         if guarded:
@@ -500,18 +522,33 @@ def _probe(service: str, method: str, url: str, ok: Optional[Callable[[httpx.Res
         return _result(service, UNREACHABLE, "Timed out", f"{display} did not answer within {TEST_TIMEOUT.read:.0f}s.", latency)
     except httpx.HTTPError as exc:
         latency = int((time.monotonic() - start) * 1000)
+        tls_message = _tls_failure(exc)
+        if tls_message:
+            return _result(service, ERROR, "TLS verification failed", tls_message, latency, details=tls_details)
         return _result(service, UNREACHABLE, "Connection error", f"Could not reach {display}: {exc.__class__.__name__}: {exc}", latency)
     latency = max(1, int((time.monotonic() - start) * 1000))
     code = response.status_code
 
     verdict = ok(response) if ok else (code == 200)
+    safe_details = dict(tls_details)
+    if response_details is not None:
+        try:
+            safe_details.update(response_details(response))
+        except (ValueError, TypeError, AttributeError):
+            pass
     if verdict:
-        return _result(service, CONNECTED, f"HTTP {code}", f"{display} accepted the credentials.", latency, code)
-    if code in (401, 403) or (verdict is False and code == 200):
-        return _result(service, AUTH_FAILED, f"HTTP {code}", f"{display} rejected the credentials.", latency, code)
+        return _result(service, CONNECTED, f"HTTP {code}", f"{display} accepted the credentials.", latency, code, safe_details)
+    if code == 401 or (verdict is False and code == 200):
+        return _result(service, AUTH_FAILED, f"HTTP {code}", f"{display} rejected the credentials.", latency, code, tls_details)
+    if code == 403:
+        return _result(
+            service, PERMISSION_DENIED, "HTTP 403",
+            f"{display} denied this operation. The credential may lack permission, or provider policy may block the request; verify both before replacing the credential.",
+            latency, code, tls_details,
+        )
     if code == 429:
-        return _result(service, ERROR, "HTTP 429", f"{display} is rate limiting this key (HTTP 429); credentials could not be confirmed.", latency, code)
-    return _result(service, ERROR, f"HTTP {code}", f"{display} answered HTTP {code}; credentials could not be confirmed.", latency, code)
+        return _result(service, ERROR, "HTTP 429", f"{display} is rate limiting this key (HTTP 429); credentials could not be confirmed.", latency, code, tls_details)
+    return _result(service, ERROR, f"HTTP {code}", f"{display} answered HTTP {code}; credentials could not be confirmed.", latency, code, tls_details)
 
 
 def _threatfox_ok(response: httpx.Response) -> Optional[bool]:
@@ -533,6 +570,15 @@ def _openrouter_ok(response: httpx.Response) -> Optional[bool]:
         return isinstance(response.json().get("data"), dict)
     except (ValueError, AttributeError):
         return None
+
+
+def _openrouter_key_details(response: httpx.Response) -> Dict[str, Any]:
+    """Safe provider health/quota fields from GET /key; labels and key fragments are excluded."""
+    data = response.json().get("data")
+    if not isinstance(data, dict):
+        return {}
+    quota = {k: data.get(k) for k in ("limit", "limit_remaining", "usage", "is_free_tier") if k in data}
+    return {"provider_health": "available", "quota": quota, "quota_source": "openrouter_key_endpoint"}
 
 
 class _EndpointOverride(Exception):
@@ -630,6 +676,7 @@ def _test_service(service: str, req: TestConnectionRequest, db: Session) -> Dict
         if not key:
             return not_configured("openrouter_api_key")
         result = _probe(service, "GET", f"{llm.OPENROUTER_BASE_URL}{llm.KEY_INFO_PATH}", ok=_openrouter_ok,
+                        response_details=_openrouter_key_details,
                         headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
         if result["http_status"] == 402:
             result["message"] = "OpenRouter reports insufficient credits for this key (HTTP 402); add credits."
