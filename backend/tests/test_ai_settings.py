@@ -141,7 +141,7 @@ def test_only_admins_can_change_ai_settings(client, admin_h):
 @pytest.fixture
 def key_endpoint(monkeypatch):
     seen = []
-    state = {"status": 200, "body": {"data": {"label": "x", "usage": 1}}}
+    state = {"status": 200, "body": {"data": {"label": "x", "usage": 1, "limit": 10, "limit_remaining": 9}}}
     real_client = httpx.Client
 
     def handler(request):
@@ -170,13 +170,15 @@ def test_connection_test_connected_uses_one_read_only_call(client, admin_h, key_
     res = client.post("/api/configuration/test-connection", headers=admin_h, json={"service_name": "openrouter"})
     body = res.json()
     assert res.status_code == 200 and body["status"] == "Connected" and body["is_connected"] is True and body["category"] == "AI"
+    assert body["details"]["provider_health"] == "available"
+    assert body["details"]["quota"] == {"limit": 10, "limit_remaining": 9, "usage": 1}
     assert FAKE_KEY not in res.text
     (request,) = seen
     assert request.method == "GET" and str(request.url) == "https://openrouter.ai/api/v1/key" and not request.content
     assert request.headers["authorization"] == f"Bearer {FAKE_KEY}"
 
 
-@pytest.mark.parametrize("status,expected,needle", [(401, "Auth failed", "rejected"), (403, "Auth failed", "rejected"),
+@pytest.mark.parametrize("status,expected,needle", [(401, "Auth failed", "rejected"), (403, "Permission denied", "denied"),
                                                     (402, "Error", "insufficient credits"), (429, "Error", "rate limiting"),
                                                     (500, "Error", "HTTP 500")])
 def test_connection_test_failures(client, admin_h, key_endpoint, status, expected, needle):
