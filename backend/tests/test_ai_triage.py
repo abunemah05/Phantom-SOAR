@@ -138,6 +138,24 @@ def test_clamav_status_fields(payload, expected):
     assert scan_result(payload) == expected
 
 
+@pytest.mark.parametrize("payload, expected", [
+    ({"full_log": "agent: file_mode=644 policy=owner-only object=local-document"}, "violation"),
+    ({"data": {"file_mode": "0600", "policy": "owner-only"}}, "compliant"),
+    ({"file_mode": 0, "policy": "owner-only"}, "compliant"),
+    ({"file_mode": 610, "policy": "owner-only"}, "violation"),
+    ({"file_mode": "bad", "policy": "owner-only"}, "inconclusive"),
+    ({"policy": "owner-only"}, "inconclusive"),
+    ({"data": {"file_mode": 600}, "full_log": "file_mode=644 policy=owner-only"}, "inconclusive"),
+    ({"full_log": "file_mode=644 policy=owner-only policy=shared"}, "inconclusive"),
+    ({"file_mode": "644", "policy": "shared"}, None),
+    ({"file_mode": "644"}, None),
+])
+def test_permission_result_in_triage_context(db, ai_cfg, payload, expected):
+    context, _ = ai_triage.build_alert_context(db, new_alert(db, payload=payload), include_raw=False)
+    assert context.get("file_permission_result") == expected
+    assert "full_log" not in context and "raw_payload" not in context
+
+
 def test_context_excludes_raw_payload_by_default_and_masks_it_when_enabled(db, ai_cfg):
     alert = new_alert(db)
     context, back = ai_triage.build_alert_context(db, alert)
