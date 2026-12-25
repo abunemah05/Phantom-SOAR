@@ -76,6 +76,8 @@ jobs:
             backend/requirements.txt
             backend/requirements.lock
             backend/requirements-dev.txt
+      - name: Install Pillow build dependencies
+        run: sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Install dependencies
         run: |
           if [ "${{ matrix.deps }}" = "lock" ]; then
@@ -120,6 +122,8 @@ jobs:
           cache-dependency-path: |
             backend/requirements.lock
             backend/requirements-dev.txt
+      - name: Install Pillow build dependencies
+        run: sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Install dependencies
         run: python -m pip install -r backend/requirements.lock "pytest>=8.1.1,<10" "pytest-asyncio>=0.23.6,<2"
       - name: Create throwaway databases
@@ -160,11 +164,20 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install Pillow build dependencies
+        run: sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Audit backend/requirements.txt (resolved) and the pinned lock file
         run: |
           python -m pip install pip-audit
-          pip-audit -r backend/requirements.txt
-          pip-audit -r backend/requirements.lock --no-deps --disable-pip
+          for manifest in requirements.txt requirements.lock; do
+            python -m venv --without-pip "${RUNNER_TEMP}/audit-${manifest}"
+            audit_python="${RUNNER_TEMP}/audit-${manifest}/bin/python"
+            python -m pip --python "$audit_python" install -r "backend/${manifest}"
+            python -m pip --python "$audit_python" check
+            site_packages=$("$audit_python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+            # Query installed versions through OSV, including the unreleased patched Pillow build.
+            pip-audit --vulnerability-service osv --strict --path "$site_packages"
+          done
 
   # ---------------------------------------------------------------------------------------------
   frontend:
