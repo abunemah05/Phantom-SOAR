@@ -9,7 +9,7 @@ from backend import celery_app as celery_module
 from backend.engine import ai_triage, ingest
 from backend.engine import actions as actions_module
 from backend.integrations import connector_base, llm
-from backend.models import AgentProposal, ContainmentAction
+from backend.models import AgentProposal, ContainmentAction, IocArtifact
 from backend.tests.ai_helpers import (  # noqa: F401  (fixtures are used by name)
     ALERT_PAYLOAD, FAKE_KEY, _fresh_ai_budget, ai_cfg, all_logs, completion, db, fake_openrouter, new_alert, valid_reply,
 )
@@ -195,6 +195,26 @@ def test_context_excludes_raw_payload_by_default_and_masks_it_when_enabled(db, a
 
 
 # --- Prompt hardening --------------------------------------------------------------------------------
+
+def test_model_context_distinguishes_inconclusive_reputation_from_a_zero_score(db, ai_cfg):
+    alert = new_alert(db)
+    artifact = db.query(IocArtifact).filter_by(alert_id=alert.alert_id).one()
+    artifact.verdict = "Inconclusive"
+    artifact.threat_score = 0
+    artifact.tip_results = {
+        "virustotal": {"status": "live", "verdict": "Inconclusive", "threat_score": None},
+        "alienvault_otx": {"status": "live", "verdict": "Clean", "threat_score": 0},
+    }
+    db.commit()
+
+    context, _ = ai_triage.build_alert_context(db, alert, include_raw=False)
+    evidence = context["iocs"][0]
+    assert evidence["verdict"] == "Inconclusive"
+    assert evidence["threat_score"] == 0
+    assert [(p["verdict"], p["threat_score"]) for p in evidence["providers"]] == [
+        ("Inconclusive", None), ("Clean", 0),
+    ]
+
 
 def test_prompt_is_fixed_and_alert_text_stays_inside_the_data_block(client, admin_h, db, ai_cfg, fake_openrouter):
     payload = json.loads(json.dumps(ALERT_PAYLOAD))
