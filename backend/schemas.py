@@ -124,7 +124,7 @@ class AnalystMetrics(BaseModel):
     monitored_count: int = 0
     dismissed_count: int = 0
     containment_actions_taken: int = 0
-    avg_mttr_seconds: float = 0.0
+    avg_mttr_seconds: Optional[float] = None  # null means no measured completed response
 
 class AdminReportFilterRequest(BaseModel):
     analyst: Optional[str] = None  # username or "all"
@@ -148,7 +148,7 @@ class AdminReportResponse(BaseModel):
     total_cases_reviewed: int
     total_containment_actions: int
     containment_by_mode: Dict[str, int] = Field(default_factory=dict)  # live / simulated / skipped / blocked / failed
-    average_mttr_seconds: float
+    average_mttr_seconds: Optional[float] = None  # null when mttr_sample_size == 0; never fabricate zero
     mttr_sample_size: int = 0  # completed playbook executions the average is computed from
     analyst_breakdown: List[AnalystMetrics]
     cases: List[Dict[str, Any]]

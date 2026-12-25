@@ -78,7 +78,7 @@ function testStyle(result: TestConnectionResult): { className: string; icon: Rea
   if (result.is_connected || s === "connected") return { className: "bg-emerald-500/10 border-emerald-500/20 text-emerald-400", icon: CheckCircle2 };
   if (s.startsWith("not configured")) return { className: "bg-slate-800/60 border-slate-700 text-slate-400", icon: Sliders };
   if (s.startsWith("configured")) return { className: "bg-blue-500/10 border-blue-500/20 text-blue-300", icon: CheckCircle2 };
-  if (s === "unreachable" || s.includes("rate")) return { className: "bg-amber-500/10 border-amber-500/20 text-amber-400", icon: AlertTriangle };
+  if (s === "unreachable" || s === "permission denied" || s.includes("rate")) return { className: "bg-amber-500/10 border-amber-500/20 text-amber-400", icon: AlertTriangle };
   return { className: "bg-rose-500/10 border-rose-500/20 text-rose-400", icon: XCircle };
 }
 
@@ -654,6 +654,17 @@ export default function ConfigurationPage() {
                                     {typeof result.latency_ms === "number" && result.latency_ms > 0 && <span className="font-mono text-[10px] opacity-75">({result.latency_ms}ms)</span>}
                                   </div>
                                   <p className="text-[11px] opacity-90 leading-tight">{result.message}</p>
+                                  {result.details?.tls && (
+                                    <p className="text-[10px] opacity-75">
+                                      TLS certificate verification {result.details.certificate_verification || "unknown"}; hostname verification {result.details.hostname_verification ? "enabled" : "disabled"}.
+                                    </p>
+                                  )}
+                                  {result.details?.quota && (
+                                    <p className="text-[10px] opacity-75">
+                                      Provider quota: {result.details.quota.limit_remaining ?? "unknown"} remaining
+                                      {result.details.quota.limit != null ? ` of ${result.details.quota.limit}` : ""}; usage {result.details.quota.usage ?? "unknown"}. Source: OpenRouter key endpoint.
+                                    </p>
+                                  )}
                                 </div>
                               </div>
                             </div>

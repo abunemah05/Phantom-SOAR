@@ -536,7 +536,10 @@ def test_status_and_proposal_listing(client, admin_h, db, ai_cfg, fake_openroute
     status = client.get("/api/agent/status", headers=admin_h).json()
     assert set(status) == {
         "enabled", "configured", "auto_triage", "model", "autonomy", "min_confidence", "simulation_mode", "hotl_enabled",
-        "send_raw_payload", "max_alerts_per_minute", "pending_proposals", "key_source"}
+        "send_raw_payload", "max_alerts_per_minute", "calls_last_minute", "available_local_quota", "quota_source",
+        "provider_health", "provider_health_detail", "pending_proposals", "key_source"}
+    assert status["provider_health"] == "unchecked"
+    assert status["available_local_quota"] == status["max_alerts_per_minute"]
     assert status["enabled"] is True and status["configured"] is True and status["model"] == llm.DEFAULT_MODEL
     assert status["autonomy"] == "recommend_only" and status["max_alerts_per_minute"] == 600
     assert FAKE_KEY not in json.dumps(status)
@@ -546,6 +549,9 @@ def test_status_and_proposal_listing(client, admin_h, db, ai_cfg, fake_openroute
     listing = client.get("/api/agent/proposals", headers=admin_h, params={"alert_id": alert.alert_id, "limit": 2}).json()
     assert listing["total"] == 3 and listing["limit"] == 2 and listing["offset"] == 0
     assert [p["proposal_id"] for p in listing["items"]] == sorted(ids, reverse=True)[:2]
+    metadata = listing["items"][0]["assessment_metadata"]
+    assert metadata["processing_time_ms"] >= 0 and metadata["confidence_source"] == "model_reported"
+    assert metadata["uncertainty"] == pytest.approx(1 - listing["items"][0]["confidence"])
     page2 = client.get("/api/agent/proposals", headers=admin_h, params={"alert_id": alert.alert_id, "limit": 2, "offset": 2}).json()
     assert [p["proposal_id"] for p in page2["items"]] == [min(ids)]
     assert client.get("/api/agent/proposals", headers=admin_h, params={"alert_id": alert.alert_id, "status": "approved"}).json()["total"] == 0

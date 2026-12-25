@@ -485,7 +485,7 @@ export default function AdminReportsPage() {
             <Clock className="h-4 w-4 text-amber-400" />
           </div>
           <div className="text-2xl font-black text-amber-400">
-            {formatDuration(report?.average_mttr_seconds)}
+            {report?.mttr_sample_size ? formatDuration(report.average_mttr_seconds) : "No measured runs"}
           </div>
           <span className="text-[11px] text-slate-500 mt-1 block">Mean Time to Remediate</span>
         </div>
@@ -558,7 +558,7 @@ export default function AdminReportsPage() {
                     <td className="py-3 px-4 text-amber-400 font-semibold">{a.monitored_count}</td>
                     <td className="py-3 px-4 text-slate-400">{a.dismissed_count}</td>
                     <td className="py-3 px-4 text-emerald-400 font-bold">{a.containment_actions_taken}</td>
-                    <td className="py-3 px-4 font-mono text-slate-300">{formatDuration(a.avg_mttr_seconds)}</td>
+                    <td className="py-3 px-4 font-mono text-slate-300">{a.avg_mttr_seconds == null ? "No measured runs" : formatDuration(a.avg_mttr_seconds)}</td>
                   </tr>
                 ))
               ) : (

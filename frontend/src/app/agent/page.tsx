@@ -129,16 +129,18 @@ export default function AgentPage() {
             <InlineNotice tone="warning">AI triage is enabled but no OpenRouter API key is configured, so triage requests will be refused.</InlineNotice>
           )}
 
-          <section aria-label="AI agent status" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <section aria-label="AI agent status" className="grid grid-cols-2 lg:grid-cols-5 gap-4">
             <StatusTile label="Built-in AI triage" value={status.enabled ? (status.configured ? "Enabled" : "Enabled, no key") : "Disabled"} tone={status.enabled && status.configured ? "good" : "warn"}
               sub={status.configured ? `API key set${status.key_source ? ` (${status.key_source})` : ""}` : "No API key"} />
             <StatusTile label="Model" value={status.model || "not set"} mono sub={status.auto_triage ? "Auto-triage on" : "Manual triage only"} tone="neutral" />
+            <StatusTile label="Provider health" value={status.provider_health || "unknown"} sub={status.provider_health_detail || "No fabricated live status"} tone={status.provider_health === "unchecked" ? "neutral" : "warn"} />
             <StatusTile label="Autonomy" value={autonomy.label} sub={`min confidence ${confidenceText(status.min_confidence)}`} tone={status.autonomy === "recommend_only" ? "good" : "warn"} title={autonomy.description} />
             <StatusTile label="Awaiting decision" value={String(status.pending_proposals)} tone={status.pending_proposals > 0 ? "warn" : "neutral"} sub="pending proposals"
               action={status.pending_proposals > 0 ? { label: "Show", onClick: () => changeFilter(() => setStatusFilter("pending_approval")) } : undefined} />
           </section>
           <p className="text-[11px] text-slate-500">
             {typeof status.max_alerts_per_minute === "number" && <>Local limit: {status.max_alerts_per_minute} alerts per minute. </>}
+            {typeof status.available_local_quota === "number" && <>Available local quota: {status.available_local_quota} ({status.calls_last_minute ?? 0} used in the last minute). </>}
             {status.send_raw_payload === true ? (
               <span className="text-amber-300">The raw alert payload is sent to the model.</span>
             ) : status.send_raw_payload === false ? (

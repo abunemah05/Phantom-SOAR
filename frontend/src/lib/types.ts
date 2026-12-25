@@ -147,7 +147,7 @@ export interface IngestTokenCreated extends IngestTokenInfo {
 }
 
 export interface TestConnectionResult {
-  /** "Connected" | "Not Configured" | "Auth failed" | "Unreachable" | "Error" | "Configured (not tested to avoid posting)" */
+  /** Includes "Permission denied" when a provider answers 403 without proving the credential is invalid. */
   status: string;
   is_connected: boolean;
   service?: string;
@@ -157,6 +157,15 @@ export interface TestConnectionResult {
   http_status?: number | null;
   health?: string;
   message: string;
+  details?: {
+    host?: string | null;
+    tls?: boolean;
+    certificate_verification?: 'enabled' | 'disabled' | string;
+    hostname_verification?: boolean;
+    provider_health?: string;
+    quota_source?: string;
+    quota?: { limit?: number | null; limit_remaining?: number | null; usage?: number | null; is_free_tier?: boolean | null };
+  };
   tested_at?: string;
 }
 
@@ -396,6 +405,16 @@ export interface AgentProposal {
   proposed_actions: ProposedAction[];
   policy_evaluation: PolicyEvaluation[];
   execution_results: ExecutionResult[];
+  assessment_metadata?: {
+    processing_time_ms?: number;
+    evidence?: Array<{ ioc_type?: string; provider?: string; status?: string; threat_score?: number }>;
+    evidence_count?: number;
+    confidence_source?: string;
+    uncertainty?: number;
+    uncertainty_definition?: string;
+    model?: string;
+    attempts?: number;
+  };
   status: ProposalStatus | string;
   decided_by?: string | null;
   decided_at?: string | null;
@@ -414,6 +433,11 @@ export interface AgentStatus {
   hotl_enabled?: boolean;
   send_raw_payload?: boolean;
   max_alerts_per_minute?: number;
+  calls_last_minute?: number;
+  available_local_quota?: number;
+  quota_source?: string;
+  provider_health?: 'disabled' | 'not_configured' | 'unchecked' | string;
+  provider_health_detail?: string | null;
   pending_proposals: number;
   /** "database" | "environment" | null. Never the key itself. */
   key_source?: 'database' | 'environment' | null;
@@ -577,7 +601,7 @@ export interface AnalystMetrics {
   monitored_count: number;
   dismissed_count: number;
   containment_actions_taken: number;
-  avg_mttr_seconds: number;
+  avg_mttr_seconds: number | null;
 }
 
 export interface ReportCase {
@@ -608,7 +632,7 @@ export interface AdminReportData {
   total_containment_actions: number;
   /** live / simulated / skipped / blocked / failed */
   containment_by_mode?: Record<string, number>;
-  average_mttr_seconds: number;
+  average_mttr_seconds: number | null;
   mttr_sample_size?: number;
   analyst_breakdown: AnalystMetrics[];
   cases: ReportCase[];

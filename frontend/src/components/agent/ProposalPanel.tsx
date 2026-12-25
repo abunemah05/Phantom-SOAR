@@ -82,6 +82,7 @@ export default function ProposalPanel({
     .map((a, i) => ({ a, i }))
     .filter(({ i }) => selected[i] && selectable[i]);
   const simulation = runtime?.simulation_mode;
+  const assessment = proposal.assessment_metadata;
 
   const approve = async () => {
     if (chosen.length === 0 || typeof simulation !== "boolean") return;
@@ -165,6 +166,28 @@ export default function ProposalPanel({
           <p className="text-[10px] text-slate-500 mt-1">
             Written by the model from untrusted alert data. Treat it as a suggestion, not evidence.
           </p>
+        </section>
+      )}
+
+      {assessment && Object.keys(assessment).length > 0 && (
+        <section>
+          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Native assessment facts</h3>
+          <dl className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+            <div><dt className="text-slate-500">Evidence votes</dt><dd className="font-mono text-slate-200">{assessment.evidence_count ?? 0}</dd></div>
+            <div><dt className="text-slate-500">Model confidence</dt><dd className="font-mono text-slate-200">{confidenceText(proposal.confidence)} ({assessment.confidence_source || "unspecified"})</dd></div>
+            <div title={assessment.uncertainty_definition}><dt className="text-slate-500">Uncertainty</dt><dd className="font-mono text-slate-200">{typeof assessment.uncertainty === "number" ? confidenceText(assessment.uncertainty) : "—"}</dd></div>
+            <div><dt className="text-slate-500">Processing time</dt><dd className="font-mono text-slate-200">{typeof assessment.processing_time_ms === "number" ? `${assessment.processing_time_ms} ms` : "—"}</dd></div>
+          </dl>
+          {assessment.evidence && assessment.evidence.length > 0 && (
+            <ul className="mt-2 space-y-1 text-[10px] text-slate-400">
+              {assessment.evidence.map((item, index) => (
+                <li key={`${item.provider}-${item.ioc_type}-${index}`}>
+                  {item.provider || "provider"}: {item.ioc_type || "indicator"} score {item.threat_score ?? "—"} ({item.status || "unknown"})
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-[10px] text-slate-500 mt-1">Evidence and timing are extracted or measured by Phantom SOAR; model prose is not counted as evidence.</p>
         </section>
       )}
 

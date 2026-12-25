@@ -203,11 +203,11 @@ def _naive(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _avg_mttr(executions: List[PlaybookExecution]) -> Tuple[float, int]:
+def _avg_mttr(executions: List[PlaybookExecution]) -> Tuple[Optional[float], int]:
     """Average over executions that actually completed with a measured MTTR (pending ones have none)."""
     measured = [e.mttr_seconds for e in executions if e.mttr_seconds and e.mttr_seconds > 0]
     if not measured:
-        return 0.0, 0
+        return None, 0
     return round(sum(measured) / len(measured), 2), len(measured)
 
 
