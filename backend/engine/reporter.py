@@ -291,6 +291,9 @@ def generate_pdf_report(alert_data: Dict[str, Any], output_path: Optional[str] =
     unknown = [i for i in iocs if (i.get("verdict") or "Unknown") == "Unknown"]
     if unknown:
         next_steps.append(f"{len(unknown)} indicator(s) have no threat-intelligence verdict; investigate them manually.")
+    inconclusive = sum(i.get("verdict") == "Inconclusive" for i in iocs)
+    if inconclusive:
+        next_steps.append(f"Review {inconclusive} inconclusive indicator(s) before treating them as safe.")
     next_steps.append("Preserve host and network telemetry for forensic analysis before remediation.")
     story.append(Spacer(1, 4))
     story.append(Paragraph("<br/>".join(f"{n}. {escape(s)}" for n, s in enumerate(next_steps, start=1)), cell))

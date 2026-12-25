@@ -20,7 +20,8 @@ Per-provider score (0-100); only "live" and "lab_fixture" results with a score c
                 score = min(100, malicious_threshold * ratio / vt_malicious_threshold), so the
                 Malicious score is reached when the ratio reaches vt_malicious_threshold
                 (default 10 %, about 7 of 70 engines). Fewer than vt_min_detections weighted
-                detections can never score Malicious. No engine results means no score
+                detections can never score Malicious. Without malicious, suspicious or harmless
+                votes the scan is Inconclusive and supplies no score.
     AbuseIPDB   abuseConfidenceScore; 0 when AbuseIPDB marks the IP as whitelisted; an IP with no
                 reports in the last 90 days is "not_found"
     OTX         0 when OTX validation marks the indicator as allow-listed; otherwise
@@ -32,13 +33,14 @@ Per-provider score (0-100); only "live" and "lab_fixture" results with a score c
 Consensus:
 
     threat_score  max score over evidence-backed providers, 0 when there is no evidence
-    verdict       Unknown when no provider returned evidence; otherwise
+    verdict       Inconclusive when VirusTotal has no decisive votes and no other provider
+                  warrants a warning. Unknown when no provider returned evidence; otherwise
                   Malicious (score >= 70), Suspicious (>= 30), Clean (< 30); thresholds are the
                   settings tip_malicious_threshold / tip_suspicious_threshold
     incomplete    true when a provider was rate limited or failed, so the answer should be
                   re-enriched later (retry_after_seconds says when)
     severity      Critical (Malicious and score >= 90), High (Malicious), Medium (Suspicious),
-                  Low (Clean), None (Unknown)
+                  Low (Clean), None (Unknown or Inconclusive)
 """
 import base64
 import ipaddress
@@ -613,9 +615,15 @@ class ThreatIntelligencePlatform:
             "last_analysis_date": attrs.get("last_analysis_date"),
             "permalink": permalink,
         }
-        if engines == 0:
-            summary["note"] = "VirusTotal knows this object but has no engine results for it"
-            return _provider_result("virustotal", "live", None, summary)
+        if not (malicious or suspicious or harmless):
+            summary["note"] = "VirusTotal returned no malicious, suspicious or harmless votes."
+            summary["excluded_results"] = {
+                key: stats[key] for key in ("timeout", "confirmed-timeout", "failure", "type-unsupported")
+                if key in stats
+            }
+            result = _provider_result("virustotal", "live", None, summary)
+            result["verdict"] = "Inconclusive"
+            return result
 
         score, weighted, ratio = self.virustotal_score(malicious, suspicious, harmless, undetected, settings)
         summary["weighted_detections"] = round(weighted, 2)
@@ -893,6 +901,9 @@ class ThreatIntelligencePlatform:
         }
         score = max((p["threat_score"] for p in evidence.values()), default=0)
         verdict = verdict_for_score(score, th.malicious_threshold, th.suspicious_threshold) if evidence else "Unknown"
+        vt_inconclusive = providers.get("virustotal", {}).get("verdict") == "Inconclusive"
+        if vt_inconclusive and verdict in ("Clean", "Unknown"):
+            verdict = "Inconclusive"
         severity = severity_for_verdict(verdict, score, th.critical_threshold)
 
         statuses = [p["status"] for p in providers.values()]
@@ -913,7 +924,13 @@ class ThreatIntelligencePlatform:
 
         simulated = "lab_fixture" in statuses
         names = ", ".join(PROVIDER_NAMES[k] for k in evidence)
-        if evidence:
+        if verdict == "Inconclusive":
+            reason = "Inconclusive: VirusTotal returned no malicious, suspicious or harmless votes."
+            if evidence:
+                reason += f" Separate reputation evidence from {names} scored {score}/100."
+            if incomplete:
+                reason += " At least one provider was rate limited or failed."
+        elif evidence:
             reason = f"{verdict}: highest evidence-backed score {score}/100 from {names}."
             if simulated:
                 reason += " Source is a simulation-mode lab fixture, not live threat intelligence."

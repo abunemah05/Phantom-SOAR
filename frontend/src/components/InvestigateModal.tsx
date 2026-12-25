@@ -69,7 +69,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   threatfox: "ThreatFox",
 };
 
-const VERDICT_RANK: Record<string, number> = { malicious: 3, suspicious: 2, clean: 1, unknown: 0 };
+const VERDICT_RANK: Record<string, number> = { malicious: 4, suspicious: 3, inconclusive: 2, clean: 1, unknown: 0 };
 
 const ENTITY_LABELS: Array<[keyof AlertEntities, string]> = [
   ["hosts", "Hosts"],
