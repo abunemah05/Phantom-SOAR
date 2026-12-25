@@ -171,7 +171,7 @@ export interface TestConnectionResult {
 
 // --- Threat intelligence ---------------------------------------------------
 
-export type IocVerdict = 'Malicious' | 'Suspicious' | 'Clean' | 'Unknown';
+export type IocVerdict = 'Malicious' | 'Suspicious' | 'Clean' | 'Inconclusive' | 'Unknown';
 export type EnrichmentStatus = 'enriched' | 'partial' | 'unavailable' | 'not_configured' | 'pending';
 export type ProviderStatus =
   | 'live'

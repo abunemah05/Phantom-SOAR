@@ -123,7 +123,7 @@ class IocArtifact(Base):
     artifact_type = Column(String(50), nullable=False)  # IP, Hash, URL, Domain
     value = Column(String(500), nullable=False, index=True)
     threat_score = Column(Integer, default=0, nullable=False)  # e.g., 0-100
-    verdict = Column(String(20), default="Unknown", nullable=False)  # Malicious, Suspicious, Clean, Unknown
+    verdict = Column(String(20), default="Unknown", nullable=False)  # Malicious, Suspicious, Clean, Inconclusive, Unknown
     enrichment_status = Column(String(30), default="pending", nullable=False)  # enriched, partial, unavailable, not_configured, pending
     tip_results = Column(JSON, nullable=True)  # per-provider results, each with its own status
     created_at = Column(UTCDateTime, default=utc_now, nullable=False)

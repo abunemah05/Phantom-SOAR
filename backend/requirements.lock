@@ -4,7 +4,7 @@
 #   /tmp/lockvenv/bin/pip install -r backend/requirements.txt
 #   (header comment lines) + /tmp/lockvenv/bin/pip freeze --exclude-editable | sort -f   > backend/requirements.lock
 # Regenerate whenever backend/requirements.txt changes. Install with: pip install -r backend/requirements.lock
-# Generated on Python 3.13 / Linux (the Docker image uses Python 3.12; all pins have wheels for both).
+# Generated on Python 3.13 / Linux. The Docker image uses Python 3.12.
 alembic==1.20.1
 amqp==5.4.2
 annotated-doc==0.0.7
@@ -33,7 +33,8 @@ Mako==1.4.3
 MarkupSafe==3.0.4
 opentelemetry-api==1.45.2
 packaging==26.3
-pillow==13.0.0
+# Temporary source pin for CVE-2026-137940. Keep in sync with requirements.txt.
+pillow @ https://codeload.github.com/python-pillow/Pillow/tar.gz/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08#sha256=df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05
 prompt_toolkit==3.0.53
 psycopg2-binary==2.9.13
 pycparser==3.12
