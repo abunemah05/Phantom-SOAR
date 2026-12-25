@@ -5,6 +5,14 @@
 #
 # Runs as an unprivileged user and needs no writable root filesystem: compose mounts
 # volumes/tmpfs only at /app/backend/reports, /app/run and /tmp.
+FROM python:3.12.11-slim-bookworm AS dependencies
+COPY requirements.lock /tmp/requirements.lock
+# The temporary patched Pillow source pin needs a compiler and image libraries.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential libjpeg62-turbo-dev zlib1g-dev \
+    && python -m venv /opt/phantom \
+    && /opt/phantom/bin/pip install --no-cache-dir -r /tmp/requirements.lock
+
 FROM python:3.12.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -14,7 +22,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app \
     HOME=/tmp \
     REPORTS_DIR=/app/backend/reports \
-    DATABASE_URL=sqlite:////app/data/phantom_soar.db
+    DATABASE_URL=sqlite:////app/data/phantom_soar.db \
+    PATH=/opt/phantom/bin:$PATH
 
 WORKDIR /app
 
@@ -22,12 +31,10 @@ RUN groupadd --system --gid 10001 phantom \
     && useradd --system --uid 10001 --gid phantom --home-dir /app --no-create-home \
        --shell /usr/sbin/nologin phantom
 
-# Runtime dependencies from the fully pinned lock file (direct and transitive), so two builds
-# of the same commit install the same packages. Regenerate backend/requirements.lock whenever
-# backend/requirements.txt changes (instructions are at the top of the lock file; CI checks it).
-# psycopg2-binary / argon2 / cryptography ship wheels, so no compiler or system packages are needed.
-COPY requirements.lock /tmp/requirements.lock
-RUN pip install -r /tmp/requirements.lock && rm /tmp/requirements.lock
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libjpeg62-turbo zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=dependencies /opt/phantom /opt/phantom
 
 # Application code stays root-owned (read-only for the service user); only these directories are writable:
 #   reports  incident / audit PDFs (a volume in compose)
