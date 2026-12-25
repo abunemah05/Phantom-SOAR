@@ -156,6 +156,24 @@ def test_permission_result_in_triage_context(db, ai_cfg, payload, expected):
     assert "full_log" not in context and "raw_payload" not in context
 
 
+@pytest.mark.parametrize("payload, expected", [
+    ({"full_log": "agent: tls_hostname_match=no endpoint=loopback"}, "mismatch"),
+    ({"full_log": "agent: tls_hostname_match=yes endpoint=loopback"}, "match"),
+    ({"data": {"tls_hostname_match": False}}, "mismatch"),
+    ({"tls_hostname_match": "yes", "data": {"tls_hostname_match": True}}, "match"),
+    ({"data": {"tls_hostname_match": True}, "full_log": "tls_hostname_match=no"}, "inconclusive"),
+    ({"full_log": "tls_hostname_match=no tls_hostname_match=yes"}, "inconclusive"),
+    ({"full_log": "tls_hostname_match=timeout"}, "inconclusive"),
+    ({"tls_hostname_match": 0}, "inconclusive"),
+    ({"full_log": "endpoint=loopback other_tls_hostname_match=no"}, None),
+])
+def test_tls_hostname_result_in_triage_context(db, ai_cfg, payload, expected):
+    alert = new_alert(db, payload=payload)
+    context, _ = ai_triage.build_alert_context(db, alert, include_raw=False)
+    assert context.get("tls_hostname_result") == expected
+    assert "full_log" not in context and "raw_payload" not in context
+
+
 def test_context_excludes_raw_payload_by_default_and_masks_it_when_enabled(db, ai_cfg):
     alert = new_alert(db)
     context, back = ai_triage.build_alert_context(db, alert)
