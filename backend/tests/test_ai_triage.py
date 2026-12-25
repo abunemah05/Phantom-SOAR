@@ -110,6 +110,34 @@ def test_redaction_removes_secrets_and_emails():
     assert "p4ss" not in json.dumps(nested) and "x@y.example" not in json.dumps(nested) and "\"k\"" not in json.dumps(nested)
 
 
+@pytest.mark.parametrize("code, expected", [
+    (0, "no_detection"), (1, "detection"), (2, "scan_error"), (9, "inconclusive"),
+])
+def test_clamav_context_exposes_only_normalized_scan_result(db, ai_cfg, code, expected):
+    log = f"scanner: clamav_exit={code} engine=ClamAV signature_set=local-test-marker"
+    alert = new_alert(db, payload={"full_log": log})
+    context, _ = ai_triage.build_alert_context(db, alert, include_raw=False)
+    assert context["clamav_scan_result"] == expected
+    assert "local-test-marker" not in json.dumps(context)
+    assert context["iocs"][0]["verdict"] == "Malicious"
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({"data": {"clamav_exit": 0}}, "no_detection"),
+    ({"clamav_exit": "1"}, "detection"),
+    ({"clamav_exit": False}, "inconclusive"),
+    ({"clamav_exit": None}, "inconclusive"),
+    ({"full_log": "clamav_exit=1x"}, "inconclusive"),
+    ({"full_log": "clamav_exit=0 clamav_exit=1"}, "inconclusive"),
+    ({"data": {"clamav_exit": 0}, "full_log": "clamav_exit=1"}, "inconclusive"),
+    ({"full_log": "signature_set=local-test-marker other_clamav_exit=1"}, None),
+])
+def test_clamav_status_fields(payload, expected):
+    from backend.engine.clamav import scan_result
+
+    assert scan_result(payload) == expected
+
+
 def test_context_excludes_raw_payload_by_default_and_masks_it_when_enabled(db, ai_cfg):
     alert = new_alert(db)
     context, back = ai_triage.build_alert_context(db, alert)
