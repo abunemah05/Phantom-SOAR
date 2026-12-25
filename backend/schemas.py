@@ -188,7 +188,7 @@ class IocArtifactBase(BaseModel):
     artifact_type: str  # IP, Hash, URL, Domain
     value: str
     threat_score: int = 0
-    verdict: str = "Unknown"  # Malicious, Suspicious, Clean, Unknown
+    verdict: str = "Unknown"  # Malicious, Suspicious, Clean, Inconclusive, Unknown
     enrichment_status: str = "pending"  # enriched, partial, unavailable, not_configured, pending
     tip_results: Optional[Dict[str, Any]] = None
 

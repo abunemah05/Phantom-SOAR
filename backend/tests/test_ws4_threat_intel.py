@@ -27,6 +27,41 @@ def _vt_body(malicious=0, suspicious=0, harmless=60, undetected=10):
         "malicious": malicious, "suspicious": suspicious, "harmless": harmless, "undetected": undetected}}}}
 
 
+@pytest.mark.parametrize("stats", [
+    {"undetected": 59}, {},
+    {"failure": 2, "timeout": 1, "confirmed-timeout": 1, "type-unsupported": 10},
+])
+def test_vt_no_decisive_votes_stays_inconclusive_on_cache_hit(stats):
+    body = {"data": {"attributes": {"last_analysis_stats": stats}}}
+    tip = _tip(lambda req: httpx.Response(200, json=body))
+    settings = TipSettings(virustotal_api_key="k")
+    for cached in (False, True):
+        result = tip.enrich_ioc("HASH", SHA256, settings=settings)
+        vt = result["providers"]["virustotal"]
+        assert vt.get("cached", False) is cached
+        assert vt["status"] == "live" and vt["threat_score"] is None
+        assert vt["verdict"] == result["verdict"] == result["consensus"]["verdict"] == "Inconclusive"
+        assert result["severity"] is None and result["threat_score"] == 0
+        assert vt["summary"]["excluded_results"] == {k: v for k, v in stats.items() if k != "undetected"}
+        assert "no malicious" in result["consensus"]["reason"]
+
+
+@pytest.mark.parametrize("otx, expected", [
+    ({"validation": [{"source": "allowlist"}]}, "Inconclusive"),
+    ({"pulse_info": {"count": 3}}, "Suspicious"),
+])
+def test_vt_inconclusive_preserves_independent_evidence(otx, expected):
+    def handler(req):
+        body = otx if req.url.host == "otx.alienvault.com" else _vt_body(harmless=0, undetected=59)
+        return httpx.Response(200, json=body)
+
+    settings = TipSettings(virustotal_api_key="k", otx_api_key="k")
+    result = _tip(handler).enrich_ioc("HASH", SHA256, settings=settings)
+    assert result["providers"]["virustotal"]["verdict"] == "Inconclusive"
+    assert result["verdict"] == expected
+    assert result["providers"]["alienvault_otx"]["verdict"] == ("Clean" if "validation" in otx else "Suspicious")
+
+
 # -- rate limiter ----------------------------------------------------------------------------
 
 def test_rate_limiter_window_and_bounded_wait():
