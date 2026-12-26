@@ -6,17 +6,19 @@ conditions, runs it automatically. An optional AI triage step can propose a verd
 Everything an automated actor does passes one policy check and is recorded with whether it was real, simulated, skipped,
 blocked or failed.
 
-It started as a university graduation project and is developed in this repository. **Treat it as a lab platform until
-you have worked through [`LIVE_CHECKLIST.md`](LIVE_CHECKLIST.md) yourself.** The code and its several hundred automated
-tests mock every vendor; the authors have not tested it against live Wazuh, Okta, Jira, Slack or the threat-intel
-providers, and it has not had an independent security audit.
+Phantom SOAR started as a university graduation project. **Work through [`LIVE_CHECKLIST.md`](LIVE_CHECKLIST.md)
+before deploying it against real systems.** Automated tests use controlled provider responses. Separate lab runs
+verified live Wazuh and threat-intelligence integrations. See [Validation](#validation) for the tested scope.
+The project has yet to undergo an independent security audit.
 
 ## What it does
 
 * **Ingestion**: `POST /api/webhooks/wazuh`, `/edr`, `/xdr` with a per-sender ingest token. Indicators (IPs, hashes, URLs,
   domains, at most 25 per alert) are extracted and stored.
 * **Enrichment**: VirusTotal, AbuseIPDB, AlienVault OTX, ThreatFox (indicators) and NVD (CVE details). A provider without a
-  key reports `not_configured`; with no keys indicators stay `Unknown`. Rate limits are respected and retried.
+  key reports `not_configured`. Indicators without reputation evidence normally stay `Unknown`. When a VirusTotal
+  scan returns zero malicious, suspicious, and harmless votes, Phantom shows `Inconclusive` unless another provider
+  supplies evidence that warrants a warning. Rate-limited responses include retry information.
 * **Playbooks**: 13 templates (ransomware, brute force, phishing, privilege escalation, web shell, exfiltration, lateral
   movement, DDoS, credential dumping, SQL injection, supply chain, insider threat, reconnaissance), editable in the console.
   Administrators can import more from a validated JSON pack (always created inactive and in approval mode):
@@ -27,13 +29,29 @@ providers, and it has not had an independent security audit.
 * **Guardrails**: protected hosts/users/IPs, simulation mode, an HOTL master switch that is **off by default**, MFA,
   roles, audit log, encrypted secrets.
 * **AI triage (optional, off by default)**: OpenRouter-backed proposals, validated and policy-checked, waiting for a
-  human unless you change the autonomy setting. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+  human unless you change the autonomy setting. When alerts report ClamAV exit codes, owner-only file modes, or TLS
+  hostname checks, Phantom interprets those fields before sending the alert to the model. The prompt asks the model
+  to cite observed evidence and material uncertainty. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 * **Console**: Dashboard, Alerts and Cases (Investigate drawer, approve/dismiss), AI Agent, Playbooks, Logs, Reports
   (incident PDF per alert, analyst-activity PDF), Configuration, Accounts, My Security.
 
-What it is **not**: there is no built-in alert source (you need Wazuh or another sender that posts JSON), no shipped
-Wazuh-side forwarder, no benchmark of throughput or response time (mean time to respond is the real elapsed time of each
-alert), and no high-availability setup (one API process, one worker with the scheduler).
+Phantom receives alerts from Wazuh or another configured sender. The repository includes the
+[`custom-phantom` Wazuh manager forwarder](wazuh/manager/custom-phantom). See the
+[deployment guide](docs/DEPLOYMENT.md) for installation and configuration. The bundled deployment runs one API
+process and one worker with the scheduler.
+
+## Validation
+
+In an isolated lab, 1,000 controlled operations across ten categories produced 1,000 alerts through 20 custom Wazuh
+rules. All 1,000 reached the Phantom webhook and completed Redis-backed Celery processing. The lab used a separate
+collector to relay the manager alerts. Separate live lookups exercised VirusTotal, AbuseIPDB, AlienVault OTX,
+ThreatFox, and NVD.
+
+The external evaluation worker produced 895 correct decisions, 77 incorrect decisions, and 28 uncertain responses.
+That is **89.50% correct across all 1,000 cases** and **92.08% accuracy across the 972 binary decisions**. These figures
+measure agreement with the lab policy for those controlled inputs. Independent production detection, the native
+per-alert AI, and autonomous response were outside the benchmark. Live model accuracy after the triage fixes has
+yet to be remeasured. The [audit regression notes](docs/AUDIT_REGRESSION_NOTES.md) describe follow-up checks.
 
 ## Simulation and live mode
 
@@ -175,6 +193,11 @@ environment says otherwise.
 ## Local development (without Docker)
 
 Requires Python 3.12+ and Node.js 20+ (CI uses 22).
+
+The temporary Pillow source pin includes the upstream fix for CVE-2026-137940. A fresh native install needs a C build
+toolchain and the JPEG and zlib development libraries. See the
+[Pillow build instructions](https://pillow.readthedocs.io/en/latest/installation/building-from-source.html) for platform
+requirements. Docker installs the build dependencies inside its build stage.
 
 ```bash
 scripts/dev.sh              # Linux/macOS: API on 127.0.0.1:8000 and console on :3000 (Ctrl+C stops both)
